@@ -23,10 +23,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld pkg-config unzip libwayland-dev libxkbcommon-dev \
+            clang-19 lld pkg-config unzip libwayland-dev libxkbcommon-dev \
             libxcb1-dev libxcb-keysyms1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
             libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libvulkan-dev \
             libpulse-dev libasound2-dev
+          echo "BLOOD_CC=/usr/bin/clang-19" >> "$GITHUB_ENV"
 
       - name: Install wgpu-native v29
         run: |
