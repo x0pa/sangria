@@ -7,8 +7,8 @@
 A silky-smooth **145 FPS** native desktop Klondike Solitaire game written in [**Blood**](https://github.com/anomalyco/blood) — complete with spring-driven FLIP physics, custom vector playing-card artwork, 3 parlor felt themes, 48 kHz pre-synthesized stereo sound effects, and a playable Web edition.
 
 <p>
-  <a href="https://x0pa.github.io/sangria/play/"><img src="https://img.shields.io/badge/Play%20Online-Live%20Web%20Edition-E8C460?style=for-the-badge&logo=googlechrome&logoColor=161B26&labelColor=4C1628" alt="Play Online"></a>
   <a href="https://x0pa.github.io/sangria/"><img src="https://img.shields.io/badge/Website-GitHub%20Pages-C61D39?style=for-the-badge&logo=githubpages&logoColor=FAF5EB&labelColor=18080F" alt="Website"></a>
+  <a href="https://x0pa.github.io/sangria/play/"><img src="https://img.shields.io/badge/Play%20Online-Live%20Web%20Edition-E8C460?style=for-the-badge&logo=googlechrome&logoColor=161B26&labelColor=4C1628" alt="Play Online"></a>
   <a href="https://github.com/x0pa/sangria/releases/latest"><img src="https://img.shields.io/github/v/release/x0pa/sangria?style=for-the-badge&label=Release&color=2A9D6F&labelColor=0F2A1E" alt="Latest Release"></a>
 </p>
 
@@ -29,9 +29,9 @@ A silky-smooth **145 FPS** native desktop Klondike Solitaire game written in [**
 </a>
 
 <p>
-  <a href="https://x0pa.github.io/sangria/play/"><strong>Play in Browser</strong></a>
+  <a href="https://x0pa.github.io/sangria/"><strong>Website</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://x0pa.github.io/sangria/"><strong>Landing Page</strong></a>
+  <a href="https://x0pa.github.io/sangria/play/"><strong>Play in Browser</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/x0pa/sangria/releases/latest"><strong>Downloads</strong></a>
   &nbsp;·&nbsp;
