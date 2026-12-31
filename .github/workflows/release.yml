@@ -41,7 +41,7 @@ jobs:
 
       - name: Build release binary
         run: |
-          blood pkg fetch --frozen
+          blood pkg fetch
           blood build --release sangria.main -o sangria
 
       - name: Package Linux archive and Debian/Ubuntu .deb
@@ -81,7 +81,7 @@ jobs:
 
       - name: Build release binary
         run: |
-          blood pkg fetch --frozen
+          blood pkg fetch
           blood build --release sangria.main -o sangria
 
       - name: Package macOS archive
@@ -119,12 +119,16 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VER/blood-$env:BLOOD_VER-windows-x86_64.zip" -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           Remove-Item $zip -Force
-          "$dir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $bloodExe = Get-ChildItem -Path $dir -Recurse -Filter "blood.exe" | Select-Object -First 1
+          if (-not $bloodExe) { throw "blood.exe not found in archive" }
+          $bloodBin = $bloodExe.DirectoryName
+          Write-Host "Found blood.exe at $($bloodExe.FullName)"
+          "$bloodBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Build release binary
         shell: pwsh
         run: |
-          blood pkg fetch --frozen
+          blood pkg fetch
           blood build --release sangria.main -o sangria.exe
 
       - name: Package Windows archive

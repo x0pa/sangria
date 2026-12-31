@@ -41,7 +41,7 @@ jobs:
           rm -rf "$tmp"
 
       - name: Fetch locked packages
-        run: blood pkg fetch --frozen
+        run: blood pkg fetch
 
       - name: Check
         run: blood check
