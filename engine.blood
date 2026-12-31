@@ -1,0 +1,738 @@
+namespace sangria
+
+@derive(Copy, Eq, Hash)
+pub enum Suit {
+    Spades
+    Hearts
+    Diamonds
+    Clubs
+}
+
+pub fn Suit.is_red(s: Suit) -> bool {
+    match s {
+        .Hearts | .Diamonds => true
+        .Spades | .Clubs => false
+    }
+}
+
+pub fn Suit.symbol(s: Suit) -> str {
+    match s {
+        .Spades => "♠"
+        .Hearts => "♥"
+        .Diamonds => "♦"
+        .Clubs => "♣"
+    }
+}
+
+pub fn Suit.index(s: Suit) -> u64 {
+    match s {
+        .Spades => 0
+        .Hearts => 1
+        .Diamonds => 2
+        .Clubs => 3
+    }
+}
+
+pub fn Suit.from_index(i: u64) -> Suit {
+    match i {
+        0 => .Spades
+        1 => .Hearts
+        2 => .Diamonds
+        _ => .Clubs
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub struct Card {
+    pub id: u8
+    pub suit: Suit
+    pub rank: u8
+    pub face_up: bool
+}
+
+pub fn Card.rank_label(c: Card) -> str {
+    match c.rank {
+        1 => "A"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "10"
+        11 => "J"
+        12 => "Q"
+        13 => "K"
+        _ => "?"
+    }
+}
+
+pub fn Card.is_red(c: Card) -> bool {
+    c.suit.is_red()
+}
+
+@derive(Copy, Eq, Hash)
+pub enum PileRef {
+    Stock
+    Waste
+    Foundation { ix: u8 }
+    Tableau { ix: u8 }
+}
+
+@derive(Copy, Eq)
+pub enum DrawMode {
+    DrawOne
+    DrawThree
+}
+
+@derive(Copy, Eq)
+pub struct Hint {
+    pub src: PileRef
+    pub card_ix: u64
+    pub dst: PileRef
+}
+
+@derive(Copy, Eq)
+pub struct CardLoc {
+    pub pile: PileRef
+    pub index: u64
+}
+
+pub struct Snapshot {
+    pub stock: Vec<Card>
+    pub waste: Vec<Card>
+    pub foundations: Vec<Vec<Card>>
+    pub tableau: Vec<Vec<Card>>
+    pub score: i64
+    pub moves: u64
+    pub recycles: u64
+}
+
+pub struct Game {
+    pub stock: Vec<Card>
+    pub waste: Vec<Card>
+    pub foundations: Vec<Vec<Card>>
+    pub tableau: Vec<Vec<Card>>
+    pub draw_mode: DrawMode
+    pub score: i64
+    pub moves: u64
+    pub recycles: u64
+    pub seed: u64
+    pub undo_stack: Vec<Snapshot>
+    pub started: bool
+    pub won: bool
+    pub last_flipped_id: Option<u8>
+}
+
+priv fn take_snapshot(g: Game) -> Snapshot {
+    let foundations: Vec<Vec<Card>> = []
+    for f in g.foundations {
+        foundations.push(f.clone())
+    }
+    let tableau: Vec<Vec<Card>> = []
+    for t in g.tableau {
+        tableau.push(t.clone())
+    }
+    Snapshot {
+        stock: g.stock.clone(),
+        waste: g.waste.clone(),
+        foundations,
+        tableau,
+        score: g.score,
+        moves: g.moves,
+        recycles: g.recycles,
+    }
+}
+
+priv fn can_card_go_foundation(g: Game, card: Card, f_ix: u64) -> bool {
+    if f_ix >= g.foundations.len() {
+        return false
+    }
+    let f_pile = g.foundations[f_ix]
+    if f_pile.is_empty() {
+        return card.rank == 1
+    }
+    let top = f_pile[f_pile.len() - 1]
+    card.suit == top.suit && card.rank == top.rank + 1
+}
+
+priv fn can_card_go_any_foundation(g: Game, card: Card) -> bool {
+    for f in 0u64..4u64 {
+        if can_card_go_foundation(g, card, f) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn can_card_go_tableau(g: Game, card: Card, t_ix: u64) -> bool {
+    if t_ix >= g.tableau.len() {
+        return false
+    }
+    let t_pile = g.tableau[t_ix]
+    if t_pile.is_empty() {
+        return card.rank == 13
+    }
+    let top = t_pile[t_pile.len() - 1]
+    top.face_up && card.is_red() != top.is_red() && card.rank + 1 == top.rank
+}
+
+pub fn Game.new_game(seed: u64, draw_mode: DrawMode) -> Game {
+    let deck: Vec<Card> = Vec.with_capacity(52)
+    for s_ix in 0u64..4u64 {
+        let suit = Suit.from_index(s_ix)
+        for r_ix in 0u64..13u64 {
+            let id = (s_ix * 13 + r_ix).to_u8()
+            let rank = (r_ix + 1).to_u8()
+            deck.push(Card { id, suit, rank, face_up: false })
+        }
+    }
+    let rng = std.rand.seeded(seed)
+    rng.shuffle(mut deck)
+
+    let foundations: Vec<Vec<Card>> = []
+    for _ in 0u64..4u64 {
+        foundations.push([])
+    }
+
+    let tableau: Vec<Vec<Card>> = []
+    let deck_pos: u64 = 0
+    for col in 0u64..7u64 {
+        let pile: Vec<Card> = []
+        for row in 0u64..=col {
+            let c = deck[deck_pos]
+            deck_pos += 1
+            pile.push(Card { face_up: row == col, ..c })
+        }
+        tableau.push(pile)
+    }
+
+    let stock: Vec<Card> = []
+    while deck_pos < deck.len() {
+        let c = deck[deck_pos]
+        deck_pos += 1
+        stock.push(Card { face_up: false, ..c })
+    }
+
+    Game {
+        stock,
+        waste: [],
+        foundations,
+        tableau,
+        draw_mode,
+        score: 0,
+        moves: 0,
+        recycles: 0,
+        seed,
+        undo_stack: [],
+        started: false,
+        won: false,
+        last_flipped_id: .None,
+    }
+}
+
+pub fn new_game(seed: u64, draw_mode: DrawMode) -> Game {
+    Game.new_game(seed, draw_mode)
+}
+
+pub fn Game.pile_len(g: Game, pile: PileRef) -> u64 {
+    match pile {
+        .Stock => g.stock.len()
+        .Waste => g.waste.len()
+        .Foundation { ix } => {
+            let i = ix.to_u64()
+            if i < g.foundations.len() { g.foundations[i].len() } else { 0 }
+        }
+        .Tableau { ix } => {
+            let i = ix.to_u64()
+            if i < g.tableau.len() { g.tableau[i].len() } else { 0 }
+        }
+    }
+}
+
+pub fn pile_len(g: Game, pile: PileRef) -> u64 {
+    g.pile_len(pile)
+}
+
+pub fn Game.pile_card(g: Game, pile: PileRef, ix: u64) -> Option<Card> {
+    match pile {
+        .Stock => g.stock.get_cloned(ix)
+        .Waste => g.waste.get_cloned(ix)
+        .Foundation { ix: p_ix } => {
+            let i = p_ix.to_u64()
+            if i < g.foundations.len() { g.foundations[i].get_cloned(ix) } else { .None }
+        }
+        .Tableau { ix: p_ix } => {
+            let i = p_ix.to_u64()
+            if i < g.tableau.len() { g.tableau[i].get_cloned(ix) } else { .None }
+        }
+    }
+}
+
+pub fn pile_card(g: Game, pile: PileRef, ix: u64) -> Option<Card> {
+    g.pile_card(pile, ix)
+}
+
+pub fn Game.can_undo(g: Game) -> bool {
+    !g.undo_stack.is_empty()
+}
+
+pub fn can_undo(g: Game) -> bool {
+    g.can_undo()
+}
+
+pub fn Game.foundation_count(g: Game) -> u64 {
+    let total: u64 = 0
+    for f in g.foundations {
+        total += f.len()
+    }
+    total
+}
+
+pub fn foundation_count(g: Game) -> u64 {
+    g.foundation_count()
+}
+
+pub fn Game.can_move(g: Game, src: PileRef, card_ix: u64, dst: PileRef) -> bool {
+    if dst is .Stock | .Waste {
+        return false
+    }
+    if src == dst {
+        return false
+    }
+
+    let src_len = g.pile_len(src)
+    if card_ix >= src_len {
+        return false
+    }
+
+    match src {
+        .Stock => return false
+        .Waste => {
+            if card_ix != src_len - 1 {
+                return false
+            }
+        }
+        .Foundation { ix } => {
+            if ix.to_u64() >= g.foundations.len() || card_ix != src_len - 1 {
+                return false
+            }
+        }
+        .Tableau { ix } => {
+            if ix.to_u64() >= g.tableau.len() {
+                return false
+            }
+            if card_ix < src_len - 1 && dst is .Foundation { .. } {
+                return false
+            }
+            let t_pile = g.tableau[ix.to_u64()]
+            for k in card_ix..src_len {
+                if !t_pile[k].face_up {
+                    return false
+                }
+            }
+        }
+    }
+
+    let .Some(card) = g.pile_card(src, card_ix) else { return false }
+    if !card.face_up {
+        return false
+    }
+
+    match dst {
+        .Stock | .Waste => false
+        .Foundation { ix } => {
+            if card_ix != src_len - 1 {
+                return false
+            }
+            can_card_go_foundation(g, card, ix.to_u64())
+        }
+        .Tableau { ix } => can_card_go_tableau(g, card, ix.to_u64())
+    }
+}
+
+pub fn can_move(g: Game, src: PileRef, card_ix: u64, dst: PileRef) -> bool {
+    g.can_move(src, card_ix, dst)
+}
+
+pub fn Game.apply_move(mut g: Game, src: PileRef, card_ix: u64, dst: PileRef) -> bool {
+    if !g.can_move(src, card_ix, dst) {
+        return false
+    }
+
+    g.undo_stack.push(take_snapshot(g))
+    g.last_flipped_id = .None
+
+    let moved: Vec<Card> = []
+    match src {
+        .Stock => return false
+        .Waste => {
+            let .Some(c) = g.waste.try_pop() else { return false }
+            moved.push(c)
+        }
+        .Foundation { ix } => {
+            let .Some(c) = g.foundations[ix.to_u64()].try_pop() else { return false }
+            moved.push(c)
+        }
+        .Tableau { ix } => {
+            let t_ix = ix.to_u64()
+            let t_len = g.tableau[t_ix].len()
+            for k in card_ix..t_len {
+                moved.push(g.tableau[t_ix][k])
+            }
+            g.tableau[t_ix].truncate(card_ix)
+            if !g.tableau[t_ix].is_empty() {
+                let top_ix = g.tableau[t_ix].len() - 1
+                let top = g.tableau[t_ix][top_ix]
+                if !top.face_up {
+                    g.tableau[t_ix][top_ix] = Card { face_up: true, ..top }
+                    g.last_flipped_id = .Some(top.id)
+                    g.score += 5
+                }
+            }
+        }
+    }
+
+    match dst {
+        .Stock | .Waste => {}
+        .Foundation { ix } => {
+            let d_ix = ix.to_u64()
+            for c in moved {
+                g.foundations[d_ix].push(c)
+            }
+        }
+        .Tableau { ix } => {
+            let d_ix = ix.to_u64()
+            for c in moved {
+                g.tableau[d_ix].push(c)
+            }
+        }
+    }
+
+    let delta: i64 = match (src, dst) {
+        (.Waste, .Tableau { .. }) => 5
+        (.Waste, .Foundation { .. }) => 10
+        (.Tableau { .. }, .Foundation { .. }) => 10
+        (.Foundation { .. }, .Tableau { .. }) => -15
+        _ => 0
+    }
+    g.score = std.num.max(g.score + delta, 0i64)
+    g.moves += 1
+    g.started = true
+    g.won = g.foundation_count() == 52
+    true
+}
+
+pub fn apply_move(mut g: Game, src: PileRef, card_ix: u64, dst: PileRef) -> bool {
+    g.apply_move(src, card_ix, dst)
+}
+
+pub fn Game.draw_stock(mut g: Game) -> bool {
+    if !g.stock.is_empty() {
+        g.undo_stack.push(take_snapshot(g))
+        let count: u64 = match g.draw_mode {
+            .DrawOne => 1
+            .DrawThree => 3
+        }
+        for _ in 0u64..count {
+            if g.stock.try_pop() is .Some(c) {
+                g.waste.push(Card { face_up: true, ..c })
+            }
+        }
+        g.moves += 1
+        g.started = true
+        g.last_flipped_id = .None
+        return true
+    }
+
+    if !g.waste.is_empty() {
+        g.undo_stack.push(take_snapshot(g))
+        while g.waste.try_pop() is .Some(c) {
+            g.stock.push(Card { face_up: false, ..c })
+        }
+        g.recycles += 1
+        g.moves += 1
+        let penalty: i64 = match g.draw_mode {
+            .DrawOne => if g.recycles >= 1 { 100 } else { 0 }
+            .DrawThree => if g.recycles > 3 { 20 } else { 0 }
+        }
+        g.score = std.num.max(g.score - penalty, 0i64)
+        g.started = true
+        g.last_flipped_id = .None
+        return true
+    }
+
+    false
+}
+
+pub fn draw_stock(mut g: Game) -> bool {
+    g.draw_stock()
+}
+
+pub fn Game.undo(mut g: Game) -> bool {
+    let .Some(snap) = g.undo_stack.try_pop() else { return false }
+    g.stock = snap.stock
+    g.waste = snap.waste
+    g.foundations = snap.foundations
+    g.tableau = snap.tableau
+    g.score = snap.score
+    g.moves = snap.moves
+    g.recycles = snap.recycles
+    g.won = false
+    g.last_flipped_id = .None
+    true
+}
+
+pub fn undo(mut g: Game) -> bool {
+    g.undo()
+}
+
+pub fn Game.auto_move_for(g: Game, src: PileRef, card_ix: u64) -> Option<PileRef> {
+    if !(src is .Foundation { .. }) {
+        for f in 0u64..4u64 {
+            let dst = PileRef.Foundation { ix: f.to_u8() }
+            if g.can_move(src, card_ix, dst) {
+                return .Some(dst)
+            }
+        }
+    }
+
+    for t in 0u64..7u64 {
+        if !g.tableau[t].is_empty() {
+            let dst = PileRef.Tableau { ix: t.to_u8() }
+            if g.can_move(src, card_ix, dst) {
+                return .Some(dst)
+            }
+        }
+    }
+
+    let skip_empty_king = (src is .Tableau { .. }) && card_ix == 0
+    if !skip_empty_king {
+        for t in 0u64..7u64 {
+            if g.tableau[t].is_empty() {
+                let dst = PileRef.Tableau { ix: t.to_u8() }
+                if g.can_move(src, card_ix, dst) {
+                    return .Some(dst)
+                }
+            }
+        }
+    }
+
+    .None
+}
+
+pub fn auto_move_for(g: Game, src: PileRef, card_ix: u64) -> Option<PileRef> {
+    g.auto_move_for(src, card_ix)
+}
+
+priv fn first_face_up_ix(pile: Vec<Card>) -> Option<u64> {
+    for i in 0u64..pile.len() {
+        if pile[i].face_up {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Game.find_hint(g: Game) -> Option<Hint> {
+    // Priority 1: Any top Waste or Tableau card to a Foundation.
+    if !g.waste.is_empty() {
+        let ix = g.waste.len() - 1
+        for f in 0u64..4u64 {
+            let dst = PileRef.Foundation { ix: f.to_u8() }
+            if g.can_move(.Waste, ix, dst) {
+                return .Some(Hint { src: .Waste, card_ix: ix, dst })
+            }
+        }
+    }
+    for t in 0u64..7u64 {
+        if !g.tableau[t].is_empty() {
+            let src = PileRef.Tableau { ix: t.to_u8() }
+            let ix = g.tableau[t].len() - 1
+            for f in 0u64..4u64 {
+                let dst = PileRef.Foundation { ix: f.to_u8() }
+                if g.can_move(src, ix, dst) {
+                    return .Some(Hint { src, card_ix: ix, dst })
+                }
+            }
+        }
+    }
+
+    // Priority 2: Any Tableau face-up run whose base card is preceded by a face-down card
+    // (or is a King with card_ix > 0) to a valid Tableau column.
+    for s in 0u64..7u64 {
+        let pile = g.tableau[s]
+        if first_face_up_ix(pile) is .Some(base_ix) {
+            if base_ix > 0 {
+                let src = PileRef.Tableau { ix: s.to_u8() }
+                for d in 0u64..7u64 {
+                    let dst = PileRef.Tableau { ix: d.to_u8() }
+                    if g.can_move(src, base_ix, dst) {
+                        return .Some(Hint { src, card_ix: base_ix, dst })
+                    }
+                }
+            }
+        }
+    }
+
+    // Priority 3: Top Waste card to a valid Tableau column.
+    if !g.waste.is_empty() {
+        let ix = g.waste.len() - 1
+        for d in 0u64..7u64 {
+            let dst = PileRef.Tableau { ix: d.to_u8() }
+            if g.can_move(.Waste, ix, dst) {
+                return .Some(Hint { src: .Waste, card_ix: ix, dst })
+            }
+        }
+    }
+
+    // Priority 4: Move a face-up Tableau card that frees a column or unlocks a Foundation move.
+    for s in 0u64..7u64 {
+        let pile = g.tableau[s]
+        if first_face_up_ix(pile) is .Some(base_ix) {
+            let src = PileRef.Tableau { ix: s.to_u8() }
+            // Frees a column: non-King sitting directly at index 0.
+            if base_ix == 0 && pile[0].rank != 13 {
+                for d in 0u64..7u64 {
+                    let dst = PileRef.Tableau { ix: d.to_u8() }
+                    if g.can_move(src, 0, dst) {
+                        return .Some(Hint { src, card_ix: 0, dst })
+                    }
+                }
+            }
+            // Unlocks a Foundation move: splitting a face-up run exposes pile[k - 1] for a Foundation.
+            for k in (base_ix + 1)..pile.len() {
+                if can_card_go_any_foundation(g, pile[k - 1]) {
+                    for d in 0u64..7u64 {
+                        let dst = PileRef.Tableau { ix: d.to_u8() }
+                        if g.can_move(src, k, dst) {
+                            return .Some(Hint { src, card_ix: k, dst })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Priority 5: Stock / Waste draw or recycle.
+    if !g.stock.is_empty() || !g.waste.is_empty() {
+        return .Some(Hint { src: .Stock, card_ix: 0, dst: .Waste })
+    }
+
+    .None
+}
+
+pub fn find_hint(g: Game) -> Option<Hint> {
+    g.find_hint()
+}
+
+pub fn Game.can_auto_complete(g: Game) -> bool {
+    if g.won || !g.stock.is_empty() || !g.waste.is_empty() {
+        return false
+    }
+    for pile in g.tableau {
+        for c in pile {
+            if !c.face_up {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn can_auto_complete(g: Game) -> bool {
+    g.can_auto_complete()
+}
+
+pub fn Game.step_auto_complete(mut g: Game) -> Option<u8> {
+    let best_rank: u8 = 255
+    let best_src: Option<PileRef> = .None
+    let best_ix: u64 = 0
+    let best_dst: Option<PileRef> = .None
+    let best_id: u8 = 0
+
+    if !g.waste.is_empty() {
+        let ix = g.waste.len() - 1
+        let c = g.waste[ix]
+        if c.rank < best_rank {
+            for f in 0u64..4u64 {
+                let dst = PileRef.Foundation { ix: f.to_u8() }
+                if g.can_move(.Waste, ix, dst) {
+                    best_rank = c.rank
+                    best_src = .Some(.Waste)
+                    best_ix = ix
+                    best_dst = .Some(dst)
+                    best_id = c.id
+                    break
+                }
+            }
+        }
+    }
+
+    for t in 0u64..7u64 {
+        if !g.tableau[t].is_empty() {
+            let src = PileRef.Tableau { ix: t.to_u8() }
+            let ix = g.tableau[t].len() - 1
+            let c = g.tableau[t][ix]
+            if c.rank < best_rank {
+                for f in 0u64..4u64 {
+                    let dst = PileRef.Foundation { ix: f.to_u8() }
+                    if g.can_move(src, ix, dst) {
+                        best_rank = c.rank
+                        best_src = .Some(src)
+                        best_ix = ix
+                        best_dst = .Some(dst)
+                        best_id = c.id
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    if best_src is .Some(src) && best_dst is .Some(dst) {
+        let _ = g.apply_move(src, best_ix, dst)
+        return .Some(best_id)
+    }
+    .None
+}
+
+pub fn step_auto_complete(mut g: Game) -> Option<u8> {
+    g.step_auto_complete()
+}
+
+pub fn Game.find_card(g: Game, card_id: u8) -> Option<CardLoc> {
+    for i in 0u64..g.stock.len() {
+        if g.stock[i].id == card_id {
+            return .Some(CardLoc { pile: .Stock, index: i })
+        }
+    }
+    for i in 0u64..g.waste.len() {
+        if g.waste[i].id == card_id {
+            return .Some(CardLoc { pile: .Waste, index: i })
+        }
+    }
+    for f in 0u64..g.foundations.len() {
+        let pile = g.foundations[f]
+        for i in 0u64..pile.len() {
+            if pile[i].id == card_id {
+                return .Some(CardLoc { pile: .Foundation { ix: f.to_u8() }, index: i })
+            }
+        }
+    }
+    for t in 0u64..g.tableau.len() {
+        let pile = g.tableau[t]
+        for i in 0u64..pile.len() {
+            if pile[i].id == card_id {
+                return .Some(CardLoc { pile: .Tableau { ix: t.to_u8() }, index: i })
+            }
+        }
+    }
+    .None
+}
+
+pub fn find_card(g: Game, card_id: u8) -> Option<CardLoc> {
+    g.find_card(card_id)
+}

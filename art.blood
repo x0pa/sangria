@@ -1,0 +1,804 @@
+namespace sangria
+
+@derive(Copy, Eq)
+pub enum Theme {
+    Emerald
+    Midnight
+    Velvet
+}
+
+pub fn next_theme(t: Theme) -> Theme {
+    match t {
+        .Emerald => .Midnight
+        .Midnight => .Velvet
+        .Velvet => .Emerald
+    }
+}
+
+pub fn theme_name(t: Theme) -> str {
+    match t {
+        .Emerald => "Emerald"
+        .Midnight => "Midnight"
+        .Velvet => "Velvet"
+    }
+}
+
+@derive(Copy)
+pub struct Palette {
+    pub felt_top: ui.Color
+    pub felt_bot: ui.Color
+    pub felt_rim: ui.Color
+    pub hud_bg: ui.Color
+    pub hud_border: ui.Color
+    pub hud_text: ui.Color
+    pub hud_muted: ui.Color
+    pub accent: ui.Color
+    pub btn_bg: ui.Color
+    pub btn_hover: ui.Color
+    pub btn_pressed: ui.Color
+    pub btn_border: ui.Color
+    pub slot_bg: ui.Color
+    pub slot_border: ui.Color
+    pub slot_text: ui.Color
+    pub card_top: ui.Color
+    pub card_bot: ui.Color
+    pub card_border: ui.Color
+    pub red_ink: ui.Color
+    pub black_ink: ui.Color
+    pub back_top: ui.Color
+    pub back_bot: ui.Color
+    pub back_border: ui.Color
+    pub back_gold: ui.Color
+    pub back_accent: ui.Color
+    pub select_glow: ui.Color
+    pub hint_glow: ui.Color
+    pub drop_glow: ui.Color
+}
+
+pub fn palette_for(t: Theme) -> Palette {
+    let card_top = ui.Color.from_rgb(0xFFFDF7u32, 1.0)
+    let card_bot = ui.Color.from_rgb(0xF3ECE0u32, 1.0)
+    let card_border = ui.Color.from_rgb(0xCFC5B4u32, 1.0)
+    let red_ink = ui.Color.from_rgb(0xC61D39u32, 1.0)
+    let black_ink = ui.Color.from_rgb(0x161B26u32, 1.0)
+    let back_border = ui.Color.from_rgb(0xFBF6ECu32, 1.0)
+
+    match t {
+        .Emerald => Palette {
+            felt_top: ui.Color.from_rgb(0x0F4D35u32, 1.0),
+            felt_bot: ui.Color.from_rgb(0x062317u32, 1.0),
+            felt_rim: ui.Color.from_rgb(0x1D6E4Eu32, 0.72),
+            hud_bg: ui.Color.from_rgb(0x051B12u32, 0.90),
+            hud_border: ui.Color.from_rgb(0x286B4Eu32, 0.70),
+            hud_text: ui.Color.from_rgb(0xF7F3E9u32, 1.0),
+            hud_muted: ui.Color.from_rgb(0x9BC4B1u32, 0.88),
+            accent: ui.Color.from_rgb(0xE8C460u32, 1.0),
+            btn_bg: ui.Color.from_rgb(0x103E2Bu32, 0.94),
+            btn_hover: ui.Color.from_rgb(0x18563Cu32, 0.98),
+            btn_pressed: ui.Color.from_rgb(0x0B2B1Eu32, 1.0),
+            btn_border: ui.Color.from_rgb(0x3B8263u32, 0.78),
+            slot_bg: ui.Color.from_rgb(0x051E14u32, 0.45),
+            slot_border: ui.Color.from_rgb(0x3B8765u32, 0.55),
+            slot_text: ui.Color.from_rgb(0xA6D4BEu32, 0.65),
+            card_top,
+            card_bot,
+            card_border,
+            red_ink,
+            black_ink,
+            back_top: ui.Color.from_rgb(0x8F183Bu32, 1.0),
+            back_bot: ui.Color.from_rgb(0x530B20u32, 1.0),
+            back_border,
+            back_gold: ui.Color.from_rgb(0xE8C460u32, 1.0),
+            back_accent: ui.Color.from_rgb(0xBF2B57u32, 1.0),
+            select_glow: ui.Color.from_rgb(0xFFE07Du32, 0.95),
+            hint_glow: ui.Color.from_rgb(0xF5C84Cu32, 1.0),
+            drop_glow: ui.Color.from_rgb(0x73F2B6u32, 0.92),
+        }
+        .Midnight => Palette {
+            felt_top: ui.Color.from_rgb(0x112C4Eu32, 1.0),
+            felt_bot: ui.Color.from_rgb(0x071529u32, 1.0),
+            felt_rim: ui.Color.from_rgb(0x234E82u32, 0.72),
+            hud_bg: ui.Color.from_rgb(0x050E1Du32, 0.90),
+            hud_border: ui.Color.from_rgb(0x254E82u32, 0.70),
+            hud_text: ui.Color.from_rgb(0xF2F6FCu32, 1.0),
+            hud_muted: ui.Color.from_rgb(0x96B7DEu32, 0.88),
+            accent: ui.Color.from_rgb(0x88D4FAu32, 1.0),
+            btn_bg: ui.Color.from_rgb(0x102746u32, 0.94),
+            btn_hover: ui.Color.from_rgb(0x183966u32, 0.98),
+            btn_pressed: ui.Color.from_rgb(0x0A1A30u32, 1.0),
+            btn_border: ui.Color.from_rgb(0x3766A1u32, 0.78),
+            slot_bg: ui.Color.from_rgb(0x061224u32, 0.45),
+            slot_border: ui.Color.from_rgb(0x36669Eu32, 0.55),
+            slot_text: ui.Color.from_rgb(0x9BC0EAu32, 0.65),
+            card_top,
+            card_bot,
+            card_border,
+            red_ink,
+            black_ink,
+            back_top: ui.Color.from_rgb(0x1D4C85u32, 1.0),
+            back_bot: ui.Color.from_rgb(0x0E2445u32, 1.0),
+            back_border,
+            back_gold: ui.Color.from_rgb(0xE8C460u32, 1.0),
+            back_accent: ui.Color.from_rgb(0x346CB0u32, 1.0),
+            select_glow: ui.Color.from_rgb(0x88D4FAu32, 0.95),
+            hint_glow: ui.Color.from_rgb(0xF5C84Cu32, 1.0),
+            drop_glow: ui.Color.from_rgb(0x7CF2CBu32, 0.92),
+        }
+        .Velvet => Palette {
+            felt_top: ui.Color.from_rgb(0x4C1628u32, 1.0),
+            felt_bot: ui.Color.from_rgb(0x220812u32, 1.0),
+            felt_rim: ui.Color.from_rgb(0x782742u32, 0.72),
+            hud_bg: ui.Color.from_rgb(0x1A060Du32, 0.90),
+            hud_border: ui.Color.from_rgb(0x6E2740u32, 0.70),
+            hud_text: ui.Color.from_rgb(0xFAF2F4u32, 1.0),
+            hud_muted: ui.Color.from_rgb(0xD2A4B4u32, 0.88),
+            accent: ui.Color.from_rgb(0xF2C97Du32, 1.0),
+            btn_bg: ui.Color.from_rgb(0x3B101Fu32, 0.94),
+            btn_hover: ui.Color.from_rgb(0x52182Cu32, 0.98),
+            btn_pressed: ui.Color.from_rgb(0x280A15u32, 1.0),
+            btn_border: ui.Color.from_rgb(0x8E3855u32, 0.78),
+            slot_bg: ui.Color.from_rgb(0x1D060Eu32, 0.45),
+            slot_border: ui.Color.from_rgb(0x8A3B56u32, 0.55),
+            slot_text: ui.Color.from_rgb(0xDBAABBu32, 0.65),
+            card_top,
+            card_bot,
+            card_border,
+            red_ink,
+            black_ink,
+            back_top: ui.Color.from_rgb(0x144B36u32, 1.0),
+            back_bot: ui.Color.from_rgb(0x09261Bu32, 1.0),
+            back_border,
+            back_gold: ui.Color.from_rgb(0xF2C97Du32, 1.0),
+            back_accent: ui.Color.from_rgb(0x237355u32, 1.0),
+            select_glow: ui.Color.from_rgb(0xF2C97Du32, 0.95),
+            hint_glow: ui.Color.from_rgb(0xF5C84Cu32, 1.0),
+            drop_glow: ui.Color.from_rgb(0x86F0B8u32, 0.92),
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Pt2 {
+    pub x: f32
+    pub y: f32
+}
+
+@derive(Copy)
+pub struct BoardLayout {
+    pub win_w: f32
+    pub win_h: f32
+    pub hud_h: f32
+    pub board_w: f32
+    pub board_h: f32
+    pub card_w: f32
+    pub card_h: f32
+    pub col_gap: f32
+    pub origin_x: f32
+    pub top_row_y: f32
+    pub tableau_y: f32
+    pub waste_fan_dx: f32
+}
+
+pub fn compute_layout(win_w: f32, win_h: f32) -> BoardLayout {
+    let hud_h: f32 = 58.0
+    let board_w = std.f32.max(win_w, 640.0)
+    let board_h = std.f32.max(win_h - hud_h, 360.0)
+
+    let side_pad: f32 = 48.0
+    let w_from_width = (board_w - side_pad) / 7.96
+    let w_from_height = (board_h * 0.27) / 1.40
+    let card_w = std.f32.clamp(std.f32.min(w_from_width, w_from_height), 84.0, 128.0)
+    let card_h = card_w * 1.40
+
+    let col_gap = std.f32.clamp(card_w * 0.16, 10.0, 24.0)
+    let grid_w = 7.0 * card_w + 6.0 * col_gap
+    let origin_x = std.f32.max((board_w - grid_w) * 0.5, 12.0)
+
+    let top_row_y = std.f32.clamp(board_h * 0.032, 14.0, 28.0)
+    let row_gap = std.f32.clamp(card_h * 0.15, 16.0, 28.0)
+    let tableau_y = top_row_y + card_h + row_gap
+    let waste_fan_dx = card_w * 0.24
+
+    BoardLayout {
+        win_w,
+        win_h,
+        hud_h,
+        board_w,
+        board_h,
+        card_w,
+        card_h,
+        col_gap,
+        origin_x,
+        top_row_y,
+        tableau_y,
+        waste_fan_dx,
+    }
+}
+
+pub fn stock_pos(l: BoardLayout) -> Pt2 {
+    Pt2 { x: l.origin_x, y: l.top_row_y }
+}
+
+pub fn waste_pos(l: BoardLayout, visible_ix: u64) -> Pt2 {
+    let base_x = l.origin_x + l.card_w + l.col_gap
+    Pt2 {
+        x: base_x + visible_ix.to_f32() * l.waste_fan_dx,
+        y: l.top_row_y,
+    }
+}
+
+pub fn foundation_pos(l: BoardLayout, ix: u8) -> Pt2 {
+    let col = 3.0 + ix.to_u64().to_f32()
+    Pt2 {
+        x: l.origin_x + col * (l.card_w + l.col_gap),
+        y: l.top_row_y,
+    }
+}
+
+pub fn tableau_col_x(l: BoardLayout, col: u8) -> f32 {
+    l.origin_x + col.to_u64().to_f32() * (l.card_w + l.col_gap)
+}
+
+pub fn tableau_card_pos(l: BoardLayout, col: u8, row: u64, cards: [Card]) -> Pt2 {
+    let x = tableau_col_x(l, col)
+    let n = cards.len()
+    if n <= 1u64 || row == 0u64 {
+        return Pt2 { x, y: l.tableau_y }
+    }
+
+    let nom_down: f32 = 14.0
+    let nom_up: f32 = 29.0
+
+    let total_nom: f32 = 0.0
+    for i in 0u64..(n - 1u64) {
+        total_nom += if cards[i].face_up { nom_up } else { nom_down }
+    }
+
+    let avail = std.f32.max(l.board_h - l.tableau_y - l.card_h - 18.0, 40.0)
+    let eff_down = nom_down
+    let eff_up = nom_up
+    if total_nom > avail && total_nom > 0.0 {
+        let scale = avail / total_nom
+        eff_down = std.f32.max(nom_down * scale, 8.0)
+        eff_up = std.f32.max(nom_up * scale, 18.0)
+    }
+
+    let limit = std.num.min(row, n - 1u64)
+    let y = l.tableau_y
+    for i in 0u64..limit {
+        y += if cards[i].face_up { eff_up } else { eff_down }
+    }
+    Pt2 { x, y }
+}
+
+priv fn rects_overlap(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> bool {
+    ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+}
+
+pub fn hit_test_drop(l: BoardLayout, g: Game, card_x: f32, card_y: f32, src: PileRef, card_ix: u64) -> Option<PileRef> {
+    let drag_cx = card_x + l.card_w * 0.5
+    let drag_cy = card_y + l.card_h * 0.5
+    let f_pad_x: f32 = 24.0
+    let f_pad_y: f32 = 14.0
+    let t_pad_x: f32 = 24.0
+    let t_pad_y: f32 = 36.0
+
+    let best: Option<PileRef> = .None
+    let best_d2: f32 = std.f32.MAX
+
+    for f in 0u64..4u64 {
+        let dst = PileRef.Foundation { ix: f.to_u8() }
+        if g.can_move(src, card_ix, dst) {
+            let p = foundation_pos(l, f.to_u8())
+            if rects_overlap(card_x, card_y, l.card_w, l.card_h, p.x - f_pad_x, p.y - f_pad_y, l.card_w + 2.0 * f_pad_x, l.card_h + 2.0 * f_pad_y) {
+                let dx = drag_cx - (p.x + l.card_w * 0.5)
+                let dy = drag_cy - (p.y + l.card_h * 0.5)
+                let d2 = dx * dx + dy * dy
+                if d2 < best_d2 {
+                    best_d2 = d2
+                    best = .Some(dst)
+                }
+            }
+        }
+    }
+
+    for t in 0u64..7u64 {
+        let dst = PileRef.Tableau { ix: t.to_u8() }
+        if g.can_move(src, card_ix, dst) {
+            let pile = g.tableau[t]
+            let p = if pile.is_empty() {
+                Pt2 { x: tableau_col_x(l, t.to_u8()), y: l.tableau_y }
+            } else {
+                tableau_card_pos(l, t.to_u8(), pile.len() - 1u64, pile)
+            }
+            if rects_overlap(card_x, card_y, l.card_w, l.card_h, p.x - t_pad_x, p.y - t_pad_y, l.card_w + 2.0 * t_pad_x, l.card_h + 2.0 * t_pad_y) {
+                let dx = drag_cx - (p.x + l.card_w * 0.5)
+                let dy = drag_cy - (p.y + l.card_h * 0.5)
+                let d2 = dx * dx + dy * dy
+                if d2 < best_d2 {
+                    best_d2 = d2
+                    best = .Some(dst)
+                }
+            }
+        }
+    }
+
+    best
+}
+
+priv fn pt_flip(cx: f32, cy: f32, dx: f32, dy: f32, s: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(cx + dx, cy + dy * s)
+}
+
+priv fn paint_heart_tris(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color, s: f32) {
+    let cleft = pt_flip(cx, cy, 0.0, -0.32 * r, s)
+    let l1 = pt_flip(cx, cy, -0.28 * r, -0.74 * r, s)
+    let l2 = pt_flip(cx, cy, -0.68 * r, -0.68 * r, s)
+    let l3 = pt_flip(cx, cy, -0.92 * r, -0.24 * r, s)
+    let l4 = pt_flip(cx, cy, -0.70 * r, 0.24 * r, s)
+    let tip = pt_flip(cx, cy, 0.0, 0.96 * r, s)
+    let r4 = pt_flip(cx, cy, 0.70 * r, 0.24 * r, s)
+    let r3 = pt_flip(cx, cy, 0.92 * r, -0.24 * r, s)
+    let r2 = pt_flip(cx, cy, 0.68 * r, -0.68 * r, s)
+    let r1 = pt_flip(cx, cy, 0.28 * r, -0.74 * r, s)
+
+    c.tri_solid(cleft, l1, l2, ink, 0u32)
+    c.tri_solid(cleft, l2, l3, ink, 0u32)
+    c.tri_solid(cleft, l3, l4, ink, 0u32)
+    c.tri_solid(cleft, l4, tip, ink, 0u32)
+    c.tri_solid(cleft, tip, r4, ink, 0u32)
+    c.tri_solid(cleft, r4, r3, ink, 0u32)
+    c.tri_solid(cleft, r3, r2, ink, 0u32)
+    c.tri_solid(cleft, r2, r1, ink, 0u32)
+}
+
+priv fn paint_club_lobe(mut c: ui.canvas.Ctx, cx: f32, cy: f32, hub: ui.canvas.Pt, lx: f32, ly: f32, lr: f32, dir_rad: f32, ink: ui.Color, s: f32) {
+    let a0 = dir_rad - 1.95
+    let a1 = dir_rad - 0.45
+    let a2 = dir_rad + 0.45
+    let a3 = dir_rad + 1.95
+
+    let p0 = pt_flip(cx, cy, lx + lr * std.f32.cos(a0), ly + lr * std.f32.sin(a0), s)
+    let p1 = pt_flip(cx, cy, lx + lr * std.f32.cos(a1), ly + lr * std.f32.sin(a1), s)
+    let p2 = pt_flip(cx, cy, lx + lr * std.f32.cos(a2), ly + lr * std.f32.sin(a2), s)
+    let p3 = pt_flip(cx, cy, lx + lr * std.f32.cos(a3), ly + lr * std.f32.sin(a3), s)
+
+    c.tri_solid(hub, p0, p1, ink, 0u32)
+    c.tri_solid(hub, p1, p2, ink, 0u32)
+    c.tri_solid(hub, p2, p3, ink, 0u32)
+}
+
+pub fn paint_suit_pip(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, suit: Suit, ink: ui.Color, inverted: bool) {
+    let s: f32 = if inverted { -1.0 } else { 1.0 }
+    match suit {
+        .Diamonds => {
+            let top = pt_flip(cx, cy, 0.0, -1.08 * r, s)
+            let bot = pt_flip(cx, cy, 0.0, 1.08 * r, s)
+            let left = pt_flip(cx, cy, -0.84 * r, 0.0, s)
+            let right = pt_flip(cx, cy, 0.84 * r, 0.0, s)
+            c.tri_solid(top, right, left, ink, 0u32)
+            c.tri_solid(bot, left, right, ink, 0u32)
+        }
+        .Hearts => {
+            paint_heart_tris(mut c, cx, cy, r, ink, s)
+        }
+        .Spades => {
+            let cleft = pt_flip(cx, cy, 0.0, 0.16 * r, s)
+            let l1 = pt_flip(cx, cy, -0.26 * r, 0.56 * r, s)
+            let l2 = pt_flip(cx, cy, -0.66 * r, 0.56 * r, s)
+            let l3 = pt_flip(cx, cy, -0.90 * r, 0.18 * r, s)
+            let l4 = pt_flip(cx, cy, -0.68 * r, -0.24 * r, s)
+            let tip = pt_flip(cx, cy, 0.0, -0.98 * r, s)
+            let r4 = pt_flip(cx, cy, 0.68 * r, -0.24 * r, s)
+            let r3 = pt_flip(cx, cy, 0.90 * r, 0.18 * r, s)
+            let r2 = pt_flip(cx, cy, 0.66 * r, 0.56 * r, s)
+            let r1 = pt_flip(cx, cy, 0.26 * r, 0.56 * r, s)
+
+            c.tri_solid(cleft, l1, l2, ink, 0u32)
+            c.tri_solid(cleft, l2, l3, ink, 0u32)
+            c.tri_solid(cleft, l3, l4, ink, 0u32)
+            c.tri_solid(cleft, l4, tip, ink, 0u32)
+            c.tri_solid(cleft, tip, r4, ink, 0u32)
+            c.tri_solid(cleft, r4, r3, ink, 0u32)
+            c.tri_solid(cleft, r3, r2, ink, 0u32)
+            c.tri_solid(cleft, r2, r1, ink, 0u32)
+
+            let stem_top = pt_flip(cx, cy, 0.0, 0.08 * r, s)
+            let stem_l = pt_flip(cx, cy, -0.28 * r, 0.96 * r, s)
+            let stem_r = pt_flip(cx, cy, 0.28 * r, 0.96 * r, s)
+            c.tri_solid(stem_top, stem_r, stem_l, ink, 0u32)
+        }
+        .Clubs => {
+            let hub = pt_flip(cx, cy, 0.0, 0.02 * r, s)
+            let lr = 0.40 * r
+            paint_club_lobe(mut c, cx, cy, hub, 0.0, -0.44 * r, lr, -std.f32.HALF_PI, ink, s)
+            paint_club_lobe(mut c, cx, cy, hub, -0.44 * r, 0.14 * r, lr, std.f32.PI - 0.28, ink, s)
+            paint_club_lobe(mut c, cx, cy, hub, 0.44 * r, 0.14 * r, lr, 0.28, ink, s)
+
+            let stem_top = pt_flip(cx, cy, 0.0, -0.02 * r, s)
+            let stem_l = pt_flip(cx, cy, -0.26 * r, 0.94 * r, s)
+            let stem_r = pt_flip(cx, cy, 0.26 * r, 0.94 * r, s)
+            c.tri_solid(stem_top, stem_r, stem_l, ink, 0u32)
+        }
+    }
+}
+
+priv fn paint_quad(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, ink: ui.Color) {
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+priv fn paint_rect_frame(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, ink: ui.Color) {
+    let ht = t * 0.5
+    // Top and bottom bars
+    paint_quad(mut c, ui.canvas.Pt.new(x0 - ht, y0 - ht), ui.canvas.Pt.new(x1 + ht, y0 - ht), ui.canvas.Pt.new(x1 + ht, y0 + ht), ui.canvas.Pt.new(x0 - ht, y0 + ht), ink)
+    paint_quad(mut c, ui.canvas.Pt.new(x0 - ht, y1 - ht), ui.canvas.Pt.new(x1 + ht, y1 - ht), ui.canvas.Pt.new(x1 + ht, y1 + ht), ui.canvas.Pt.new(x0 - ht, y1 + ht), ink)
+    // Left and right inner bars
+    paint_quad(mut c, ui.canvas.Pt.new(x0 - ht, y0 + ht), ui.canvas.Pt.new(x0 + ht, y0 + ht), ui.canvas.Pt.new(x0 + ht, y1 - ht), ui.canvas.Pt.new(x0 - ht, y1 - ht), ink)
+    paint_quad(mut c, ui.canvas.Pt.new(x1 - ht, y0 + ht), ui.canvas.Pt.new(x1 + ht, y0 + ht), ui.canvas.Pt.new(x1 + ht, y1 - ht), ui.canvas.Pt.new(x1 - ht, y1 - ht), ink)
+}
+
+priv fn paint_diag_seg(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, nx: f32, ny: f32, ink: ui.Color) {
+    paint_quad(
+        mut c,
+        ui.canvas.Pt.new(x0 - nx, y0 - ny),
+        ui.canvas.Pt.new(x0 + nx, y0 + ny),
+        ui.canvas.Pt.new(x1 + nx, y1 + ny),
+        ui.canvas.Pt.new(x1 - nx, y1 - ny),
+        ink,
+    )
+}
+
+priv fn paint_mini_diamond(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let t = ui.canvas.Pt.new(cx, cy - r)
+    let b = ui.canvas.Pt.new(cx, cy + r)
+    let l = ui.canvas.Pt.new(cx - r * 0.85, cy)
+    let rt = ui.canvas.Pt.new(cx + r * 0.85, cy)
+    c.tri_solid(t, rt, l, ink, 0u32)
+    c.tri_solid(b, l, rt, ink, 0u32)
+}
+
+pub fn paint_card_back(mut c: ui.canvas.Ctx, w: f32, h: f32, gold: ui.Color, accent: ui.Color) {
+    let m1: f32 = std.f32.clamp(w * 0.065, 5.0, 9.0)
+    let m2: f32 = m1 + 4.5
+
+    paint_rect_frame(mut c, m1, m1, w - m1, h - m1, 1.5, gold.with_alpha(0.88))
+    paint_rect_frame(mut c, m2, m2, w - m2, h - m2, 1.0, gold.with_alpha(0.48))
+
+    let corner_r: f32 = 3.6
+    let c_ink = gold.with_alpha(0.92)
+    paint_mini_diamond(mut c, m2 + 5.0, m2 + 5.0, corner_r, c_ink)
+    paint_mini_diamond(mut c, w - m2 - 5.0, m2 + 5.0, corner_r, c_ink)
+    paint_mini_diamond(mut c, w - m2 - 5.0, h - m2 - 5.0, corner_r, c_ink)
+    paint_mini_diamond(mut c, m2 + 5.0, h - m2 - 5.0, corner_r, c_ink)
+
+    let lat_pad = m2 + 2.0
+    let lat_w = std.f32.max(w - 2.0 * lat_pad, 1.0)
+    let lat_h = std.f32.max(h - 2.0 * lat_pad, 1.0)
+    let lat_col = accent.with_alpha(0.50)
+    let hw: f32 = 0.55 * 0.70710678
+    let step: f32 = 20.0
+    let d: f32 = -lat_h + step
+    while d < lat_w {
+        let s0 = std.f32.max(0.0, -d)
+        let s1 = std.f32.min(lat_h, lat_w - d)
+        if s1 > s0 + 2.0 {
+            paint_diag_seg(mut c, lat_pad + d + s0, lat_pad + s0, lat_pad + d + s1, lat_pad + s1, -hw, hw, lat_col)
+            paint_diag_seg(mut c, lat_pad + d + s0, lat_pad + lat_h - s0, lat_pad + d + s1, lat_pad + lat_h - s1, hw, hw, lat_col)
+        }
+        d += step
+    }
+
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let star_r = std.f32.min(w, h) * 0.19
+    let bw = star_r * 0.24
+    let center = ui.canvas.Pt.new(cx, cy)
+
+    c.arc(center, star_r * 1.12, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.2, ..ui.canvas.StrokeStyle.plain(gold.with_alpha(0.65)) })
+    c.arc(center, star_r * 0.84, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 0.9, ..ui.canvas.StrokeStyle.plain(gold.with_alpha(0.35)) })
+
+    let n_pt = ui.canvas.Pt.new(cx, cy - star_r)
+    let s_pt = ui.canvas.Pt.new(cx, cy + star_r)
+    let e_pt = ui.canvas.Pt.new(cx + star_r, cy)
+    let w_pt = ui.canvas.Pt.new(cx - star_r, cy)
+    let ne = ui.canvas.Pt.new(cx + bw, cy - bw)
+    let se = ui.canvas.Pt.new(cx + bw, cy + bw)
+    let sw = ui.canvas.Pt.new(cx - bw, cy + bw)
+    let nw = ui.canvas.Pt.new(cx - bw, cy - bw)
+
+    let shade = accent.with_alpha(0.95)
+    c.tri_solid(center, n_pt, ne, gold, 0u32)
+    c.tri_solid(center, nw, n_pt, shade, 0u32)
+    c.tri_solid(center, e_pt, se, gold, 0u32)
+    c.tri_solid(center, ne, e_pt, shade, 0u32)
+    c.tri_solid(center, s_pt, sw, gold, 0u32)
+    c.tri_solid(center, se, s_pt, shade, 0u32)
+    c.tri_solid(center, w_pt, nw, gold, 0u32)
+    c.tri_solid(center, sw, w_pt, shade, 0u32)
+
+    let dr = star_r * 0.56
+    let db = star_r * 0.12
+    c.tri_solid(center, ui.canvas.Pt.new(cx + dr, cy - dr), ui.canvas.Pt.new(cx + db, cy), gold.with_alpha(0.85), 0u32)
+    c.tri_solid(center, ui.canvas.Pt.new(cx + dr, cy + dr), ui.canvas.Pt.new(cx, cy + db), gold.with_alpha(0.85), 0u32)
+    c.tri_solid(center, ui.canvas.Pt.new(cx - dr, cy + dr), ui.canvas.Pt.new(cx - db, cy), gold.with_alpha(0.85), 0u32)
+    c.tri_solid(center, ui.canvas.Pt.new(cx - dr, cy - dr), ui.canvas.Pt.new(cx, cy - db), gold.with_alpha(0.85), 0u32)
+}
+
+priv fn paint_crown(mut c: ui.canvas.Ctx, cx: f32, base_y: f32, cw: f32, ch: f32, rank: u8, gold: ui.Color) {
+    let hw = cw * 0.5
+    let band_h = ch * 0.22
+    let top_band = base_y - band_h
+
+    let bl = ui.canvas.Pt.new(cx - hw * 0.88, base_y)
+    let br = ui.canvas.Pt.new(cx + hw * 0.88, base_y)
+    let tl = ui.canvas.Pt.new(cx - hw * 0.92, top_band)
+    let tr = ui.canvas.Pt.new(cx + hw * 0.92, top_band)
+    c.tri_solid(bl, br, tr, gold, 0u32)
+    c.tri_solid(bl, tr, tl, gold, 0u32)
+
+    let peak_mid = ui.canvas.Pt.new(cx, base_y - ch)
+    let peak_l = ui.canvas.Pt.new(cx - hw, base_y - ch * 0.78)
+    let peak_r = ui.canvas.Pt.new(cx + hw, base_y - ch * 0.78)
+
+    c.tri_solid(ui.canvas.Pt.new(cx - hw * 0.44, top_band), ui.canvas.Pt.new(cx + hw * 0.44, top_band), peak_mid, gold, 0u32)
+    c.tri_solid(tl, ui.canvas.Pt.new(cx - hw * 0.26, top_band), peak_l, gold, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(cx + hw * 0.26, top_band), tr, peak_r, gold, 0u32)
+
+    if rank >= 12u8 {
+        let sub_l = ui.canvas.Pt.new(cx - hw * 0.52, base_y - ch * 0.86)
+        let sub_r = ui.canvas.Pt.new(cx + hw * 0.52, base_y - ch * 0.86)
+        c.tri_solid(ui.canvas.Pt.new(cx - hw * 0.70, top_band), ui.canvas.Pt.new(cx - hw * 0.24, top_band), sub_l, gold, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(cx + hw * 0.24, top_band), ui.canvas.Pt.new(cx + hw * 0.70, top_band), sub_r, gold, 0u32)
+    }
+
+    if rank == 13u8 {
+        paint_mini_diamond(mut c, cx, base_y - ch - 2.5, 2.8, gold)
+    }
+}
+
+pub fn paint_card_face(mut c: ui.canvas.Ctx, w: f32, h: f32, card: Card, ink: ui.Color, gold: ui.Color) {
+    let cx = w * 0.5
+    let cy = h * 0.5
+
+    if card.rank == 1u8 {
+        let r = std.f32.min(w, h) * 0.22
+        let center = ui.canvas.Pt.new(cx, cy)
+        c.arc(center, r * 1.46, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.4, ..ui.canvas.StrokeStyle.plain(gold.with_alpha(0.60)) })
+        c.arc(center, r * 1.28, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 0.9, ..ui.canvas.StrokeStyle.plain(ink.with_alpha(0.24)) })
+        paint_suit_pip(mut c, cx, cy, r, card.suit, ink, false)
+        return
+    }
+
+    if card.rank >= 11u8 && card.rank <= 13u8 {
+        let pad = std.f32.clamp(w * 0.13, 11.0, 15.0)
+        paint_rect_frame(mut c, pad, pad, w - pad, h - pad, 1.3, gold.with_alpha(0.80))
+        paint_rect_frame(mut c, pad + 3.0, pad + 3.0, w - pad - 3.0, h - pad - 3.0, 0.8, gold.with_alpha(0.35))
+
+        let cw = w * 0.36
+        let ch = match card.rank {
+            11u8 => h * 0.085
+            12u8 => h * 0.110
+            _ => h * 0.135
+        }
+        paint_crown(mut c, cx, cy - h * 0.11, cw, ch, card.rank, gold)
+
+        let pip_r = std.f32.min(w, h) * 0.165
+        paint_suit_pip(mut c, cx, cy + h * 0.07, pip_r, card.suit, ink, false)
+        paint_mini_diamond(mut c, cx, h - pad - 10.0, 3.2, gold.with_alpha(0.85))
+        return
+    }
+
+    let r = std.f32.min(w, h) * 0.082
+    let lx = w * 0.33
+    let rx = w * 0.67
+    let y0 = h * 0.24
+    let y1 = h * 0.413
+    let ym = h * 0.50
+    let y2 = h * 0.587
+    let y3 = h * 0.76
+    let y7 = h * 0.326
+    let y8 = h * 0.674
+
+    match card.rank {
+        2u8 => {
+            paint_suit_pip(mut c, cx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y3, r, card.suit, ink, true)
+        }
+        3u8 => {
+            paint_suit_pip(mut c, cx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y3, r, card.suit, ink, true)
+        }
+        4u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        5u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        6u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        7u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y7, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        8u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y7, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y8, r, card.suit, ink, true)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        9u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y1, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y1, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, ym, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y2, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y2, r, card.suit, ink, true)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        10u8 => {
+            paint_suit_pip(mut c, lx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y0, r, card.suit, ink, false)
+            paint_suit_pip(mut c, cx, y7, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y1, r, card.suit, ink, false)
+            paint_suit_pip(mut c, rx, y1, r, card.suit, ink, false)
+            paint_suit_pip(mut c, lx, y2, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y2, r, card.suit, ink, true)
+            paint_suit_pip(mut c, cx, y8, r, card.suit, ink, true)
+            paint_suit_pip(mut c, lx, y3, r, card.suit, ink, true)
+            paint_suit_pip(mut c, rx, y3, r, card.suit, ink, true)
+        }
+        _ => {}
+    }
+}
+
+priv fn paint_chamfer_border(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ch: f32, st: ui.canvas.StrokeStyle) {
+    let p0 = ui.canvas.Pt.new(x0 + ch, y0)
+    let p1 = ui.canvas.Pt.new(x1 - ch, y0)
+    let p2 = ui.canvas.Pt.new(x1, y0 + ch)
+    let p3 = ui.canvas.Pt.new(x1, y1 - ch)
+    let p4 = ui.canvas.Pt.new(x1 - ch, y1)
+    let p5 = ui.canvas.Pt.new(x0 + ch, y1)
+    let p6 = ui.canvas.Pt.new(x0, y1 - ch)
+    let p7 = ui.canvas.Pt.new(x0, y0 + ch)
+
+    c.line(p0, p1, st)
+    c.line(p1, p2, st)
+    c.line(p2, p3, st)
+    c.line(p3, p4, st)
+    c.line(p4, p5, st)
+    c.line(p5, p6, st)
+    c.line(p6, p7, st)
+    c.line(p7, p0, st)
+}
+
+pub fn paint_hint_ring(mut c: ui.canvas.Ctx, w: f32, h: f32, gold: ui.Color) {
+    let drift = ui.canvas.Drift.Breathe { period_ns: 1100000000u64, low: 0.35 }
+    let st_glow = ui.canvas.StrokeStyle {
+        width: 5.5,
+        ink: gold.with_alpha(0.35),
+        caps: ui.CAP_ROUND,
+        drift,
+        ..ui.canvas.StrokeStyle.plain(gold)
+    }
+    let st_core = ui.canvas.StrokeStyle {
+        width: 2.6,
+        ink: gold,
+        caps: ui.CAP_ROUND,
+        drift,
+        ..ui.canvas.StrokeStyle.plain(gold)
+    }
+
+    paint_chamfer_border(mut c, 1.5, 1.5, w - 1.5, h - 1.5, 8.0, st_glow)
+    paint_chamfer_border(mut c, 2.5, 2.5, w - 2.5, h - 2.5, 7.5, st_core)
+}
+
+pub fn paint_stock_reload(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color) {
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let r = std.f32.min(w, h) * 0.21
+    let a0: f32 = 0.50
+    let a1: f32 = 5.45
+
+    let st = ui.canvas.StrokeStyle {
+        width: 2.8,
+        ink,
+        caps: ui.CAP_ROUND,
+        ..ui.canvas.StrokeStyle.plain(ink)
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), r, a0, a1, st)
+
+    let ca = std.f32.cos(a1)
+    let sa = std.f32.sin(a1)
+    let px = cx + r * ca
+    let py = cy + r * sa
+    let tx = -sa
+    let ty = ca
+    let ah = r * 0.48
+
+    let tip = ui.canvas.Pt.new(px + tx * ah * 0.78, py + ty * ah * 0.78)
+    let outer = ui.canvas.Pt.new(px - tx * ah * 0.42 + ca * ah * 0.62, py - ty * ah * 0.42 + sa * ah * 0.62)
+    let inner = ui.canvas.Pt.new(px - tx * ah * 0.42 - ca * ah * 0.62, py - ty * ah * 0.42 - sa * ah * 0.62)
+    c.tri_solid(tip, outer, inner, ink, 0u32)
+}
+
+pub fn paint_foundation_watermark(mut c: ui.canvas.Ctx, w: f32, h: f32, suit_ix: u8, ink: ui.Color) {
+    let suit = Suit.from_index(suit_ix.to_u64())
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let r = std.f32.min(w, h) * 0.21
+    let soft = ui.Color.scale_alpha(ink, 0.58)
+    let ring = ui.Color.scale_alpha(ink, 0.30)
+
+    c.arc(ui.canvas.Pt.new(cx, cy), r * 1.48, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.2, ..ui.canvas.StrokeStyle.plain(ring) })
+    paint_suit_pip(mut c, cx, cy, r, suit, soft, false)
+}
+
+pub fn paint_felt_backdrop(mut c: ui.canvas.Ctx, w: f32, h: f32, pal: Palette) {
+    let cx = w * 0.5
+    let cy = h * 0.42
+    let r = std.f32.min(w, h) * 0.46
+    c.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.2, ..ui.canvas.StrokeStyle.plain(pal.felt_rim.with_alpha(0.32)) })
+    c.arc(ui.canvas.Pt.new(cx, cy), r * 0.94, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 0.8, ..ui.canvas.StrokeStyle.plain(pal.accent.with_alpha(0.14)) })
+}
+
+pub fn paint_confetti(mut c: ui.canvas.Ctx, w: f32, h: f32, t_ns: u64, pal: Palette) {
+    let t_s = t_ns.to_f64() / 1000000000.0
+    let gold = pal.back_gold
+    let accent = pal.accent
+    let ruby = pal.red_ink
+    let drop = pal.drop_glow
+
+    for i in 0u64..36u64 {
+        let fi = i.to_f64()
+        let seed_x = ((i * 73u64 + 19u64) % 97u64).to_f64() / 97.0
+        let speed = 0.22 + ((i * 31u64) % 17u64).to_f64() * 0.015
+        let phase = ((i * 43u64) % 53u64).to_f64() / 53.0
+        let y_norm = std.f64.fract(phase + t_s * speed)
+        let sway = std.f32.sin((t_s * 2.4 + fi * 0.7).to_f32()) * 18.0
+        let px = (seed_x * w.to_f64()).to_f32() + sway
+        let py = (y_norm * (h.to_f64() + 40.0)).to_f32() - 20.0
+
+        let ang = (t_s * 3.5 + fi * 1.1).to_f32()
+        let sz: f32 = 6.5 + (i % 4u64).to_f32() * 1.4
+        let ca = std.f32.cos(ang) * sz
+        let sa = std.f32.sin(ang) * sz
+
+        let col = match i % 4u64 {
+            0u64 => gold
+            1u64 => accent
+            2u64 => ruby
+            _ => drop
+        }
+
+        let p0 = ui.canvas.Pt.new(px + ca, py + sa)
+        let p1 = ui.canvas.Pt.new(px - sa * 0.65, py + ca * 0.65)
+        let p2 = ui.canvas.Pt.new(px - ca * 0.85, py - sa * 0.85)
+        c.tri_solid(p0, p1, p2, col, 0u32)
+    }
+}

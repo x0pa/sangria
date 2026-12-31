@@ -1,0 +1,266 @@
+namespace sangria
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn art_make_card(suit: Suit, rank: u8, face_up: bool) -> Card {
+    let id = (suit.index() * 13 + (rank.to_u64() - 1)).to_u8()
+    Card { id, suit, rank, face_up }
+}
+
+priv fn art_empty_game() -> Game {
+    let foundations: Vec<Vec<Card>> = []
+    for _ in 0u64..4u64 {
+        foundations.push([])
+    }
+    let tableau: Vec<Vec<Card>> = []
+    for _ in 0u64..7u64 {
+        tableau.push([])
+    }
+    Game {
+        stock: [],
+        waste: [],
+        foundations,
+        tableau,
+        draw_mode: .DrawOne,
+        score: 0,
+        moves: 0,
+        recycles: 0,
+        seed: 0,
+        undo_stack: [],
+        started: false,
+        won: false,
+        last_flipped_id: .None,
+    }
+}
+
+priv fn fresh_ctx(w: f32, h: f32, t_ns: u64) -> ui.canvas.Ctx {
+    let c = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w, h }, t_ns)
+    c.begin()
+    c
+}
+
+test "themes cycle and palettes differ" {
+    assert theme_name(.Emerald) == "Emerald"
+    assert theme_name(.Midnight) == "Midnight"
+    assert theme_name(.Velvet) == "Velvet"
+
+    assert next_theme(.Emerald) == .Midnight
+    assert next_theme(.Midnight) == .Velvet
+    assert next_theme(.Velvet) == .Emerald
+
+    let pe = palette_for(.Emerald)
+    let pm = palette_for(.Midnight)
+    let pv = palette_for(.Velvet)
+
+    // Felt colors differ across themes.
+    assert pe.felt_top.g > pe.felt_top.r
+    assert pm.felt_top.b > pm.felt_top.r
+    assert pv.felt_top.r > pv.felt_top.g
+
+    // Shared card face and ink colors.
+    assert approx_eq(pe.red_ink.r, pm.red_ink.r, 0.001)
+    assert approx_eq(pe.black_ink.b, pv.black_ink.b, 0.001)
+    assert pe.card_top.r > 0.95
+    assert pe.red_ink.r > pe.black_ink.r
+}
+
+test "compute_layout responsive bounds and positions" {
+    let small = compute_layout(720.0, 540.0)
+    let med = compute_layout(1024.0, 720.0)
+    let wide = compute_layout(1600.0, 1000.0)
+
+    assert approx_eq(med.hud_h, 58.0, 0.01)
+    assert small.card_w >= 84.0 && small.card_w <= 128.0
+    assert med.card_w >= 84.0 && med.card_w <= 128.0
+    assert wide.card_w >= 84.0 && wide.card_w <= 128.0
+    assert approx_eq(wide.card_w, 128.0, 0.01)
+    assert approx_eq(med.card_h, med.card_w * 1.40, 0.01)
+
+    // All 7 columns stay within board width.
+    let col0 = tableau_col_x(med, 0u8)
+    let col6 = tableau_col_x(med, 6u8)
+    assert col0 >= 0.0
+    assert col6 + med.card_w <= med.board_w
+
+    // Stock and waste positions.
+    let st = stock_pos(med)
+    let w0 = waste_pos(med, 0u64)
+    let w1 = waste_pos(med, 1u64)
+    let w2 = waste_pos(med, 2u64)
+    assert approx_eq(st.x, col0, 0.01)
+    assert w0.x > st.x + med.card_w
+    assert approx_eq(w1.x - w0.x, med.waste_fan_dx, 0.01)
+    assert approx_eq(w2.x - w1.x, med.waste_fan_dx, 0.01)
+
+    // Fanned waste cards clear Foundation 0.
+    let f0 = foundation_pos(med, 0u8)
+    assert w2.x + med.card_w < f0.x
+
+    // Foundations occupy cols 3..6.
+    for i in 0u8..4u8 {
+        let fp = foundation_pos(med, i)
+        assert approx_eq(fp.x, tableau_col_x(med, i + 3u8), 0.01)
+        assert approx_eq(fp.y, med.top_row_y, 0.01)
+    }
+}
+
+test "tableau_card_pos nominal spacing and tall stack compression" {
+    let l = compute_layout(1024.0, 720.0)
+
+    // Nominal stack: 2 face-down + 2 face-up.
+    let small_stack: Vec<Card> = [
+        art_make_card(.Spades, 10, false),
+        art_make_card(.Hearts, 9, false),
+        art_make_card(.Clubs, 8, true),
+        art_make_card(.Diamonds, 7, true),
+    ]
+    let p0 = tableau_card_pos(l, 2u8, 0u64, small_stack)
+    let p1 = tableau_card_pos(l, 2u8, 1u64, small_stack)
+    let p2 = tableau_card_pos(l, 2u8, 2u64, small_stack)
+    let p3 = tableau_card_pos(l, 2u8, 3u64, small_stack)
+    assert approx_eq(p0.y, l.tableau_y, 0.01)
+    assert approx_eq(p1.y - p0.y, 14.0, 0.01)
+    assert approx_eq(p2.y - p1.y, 14.0, 0.01)
+    assert approx_eq(p3.y - p2.y, 29.0, 0.01)
+
+    // Tall stack: 6 face-down + 13 face-up (exceeds nominal available height).
+    let tall_stack: Vec<Card> = []
+    for i in 0u64..6u64 {
+        tall_stack.push(art_make_card(.Spades, (i + 2).to_u8(), false))
+    }
+    for r in 0u64..13u64 {
+        let rank = (13u64 - r).to_u8()
+        let suit = if r % 2 == 0 { Suit.Spades } else { Suit.Hearts }
+        tall_stack.push(art_make_card(suit, rank, true))
+    }
+    let tp0 = tableau_card_pos(l, 4u8, 0u64, tall_stack)
+    let tp1 = tableau_card_pos(l, 4u8, 1u64, tall_stack)
+    let tp6 = tableau_card_pos(l, 4u8, 6u64, tall_stack)
+    let tp7 = tableau_card_pos(l, 4u8, 7u64, tall_stack)
+    let down_step = tp1.y - tp0.y
+    let up_step = tp7.y - tp6.y
+
+    assert down_step < 14.0 && down_step >= 8.0
+    assert up_step < 29.0 && up_step >= 18.0
+}
+
+test "hit_test_drop picks closest valid target within expanded bounds" {
+    let l = compute_layout(1024.0, 720.0)
+    let g = art_empty_game()
+
+    // Waste has Ace of Spades; Tableau 0 has 2 of Hearts; Tableau 1 has 2 of Diamonds; Tableau 3 has 4 of Clubs.
+    g.waste.push(art_make_card(.Spades, 1, true))
+    g.tableau[0].push(art_make_card(.Hearts, 2, true))
+    g.tableau[1].push(art_make_card(.Diamonds, 2, true))
+    g.tableau[3].push(art_make_card(.Clubs, 4, true))
+
+    // Directly over Foundation 0 -> Foundation 0.
+    let f0 = foundation_pos(l, 0u8)
+    assert hit_test_drop(l, g, f0.x, f0.y, .Waste, 0u64) == .Some(.Foundation { ix: 0u8 })
+
+    // Slightly offset inside expanded foundation drop zone (+20, +30).
+    assert hit_test_drop(l, g, f0.x + 20.0, f0.y + 30.0, .Waste, 0u64) == .Some(.Foundation { ix: 0u8 })
+
+    // Over Tableau 1 (valid for black Ace onto red 2) -> Tableau 1.
+    let t1 = tableau_card_pos(l, 1u8, 0u64, g.tableau[1])
+    assert hit_test_drop(l, g, t1.x + 5.0, t1.y + 8.0, .Waste, 0u64) == .Some(.Tableau { ix: 1u8 })
+
+    // Over Tableau 3 (invalid: black Ace onto black 4, and clear of col 1's drop zone) -> None.
+    let t3 = tableau_card_pos(l, 3u8, 0u64, g.tableau[3])
+    assert hit_test_drop(l, g, t3.x, t3.y, .Waste, 0u64) == .None
+
+    // Far away -> None.
+    assert hit_test_drop(l, g, 0.0, l.board_h - 10.0, .Waste, 0u64) == .None
+}
+
+test "hit_test_drop supports King on empty tableau and tie-breaks between valid columns" {
+    let l = compute_layout(1024.0, 720.0)
+    let g = art_empty_game()
+
+    g.waste.push(art_make_card(.Hearts, 13, true))
+    // Tableau 0 and Tableau 1 are both empty (both valid for King).
+    let x0 = tableau_col_x(l, 0u8)
+    let x1 = tableau_col_x(l, 1u8)
+    // Closer to col 1 than col 0.
+    let mid_toward_1 = (x0 + x1) * 0.5 + 8.0
+    assert hit_test_drop(l, g, mid_toward_1, l.tableau_y, .Waste, 0u64) == .Some(.Tableau { ix: 1u8 })
+}
+
+test "vector suit pips and card painters stay within Ctx budgets" {
+    let pal = palette_for(.Emerald)
+    let w: f32 = 120.0
+    let h: f32 = 168.0
+
+    // Individual suit pips (upright and inverted).
+    for s_ix in 0u64..4u64 {
+        let suit = Suit.from_index(s_ix)
+        let ink = if suit.is_red() { pal.red_ink } else { pal.black_ink }
+
+        let c_up = fresh_ctx(w, h, 0u64)
+        paint_suit_pip(mut c_up, w * 0.5, h * 0.5, 20.0, suit, ink, false)
+        assert c_up.dropped() == 0u64
+        assert c_up.tri_len() > 0u64 && c_up.tri_len() <= 10u64
+
+        let c_inv = fresh_ctx(w, h, 0u64)
+        paint_suit_pip(mut c_inv, w * 0.5, h * 0.5, 20.0, suit, ink, true)
+        assert c_inv.dropped() == 0u64
+        assert c_inv.tri_len() == c_up.tri_len()
+    }
+
+    // All 52 card faces must fit well under CTX_STROKES and CTX_TRIS with zero drops.
+    for s_ix in 0u64..4u64 {
+        let suit = Suit.from_index(s_ix)
+        let ink = if suit.is_red() { pal.red_ink } else { pal.black_ink }
+        for r in 1u64..=13u64 {
+            let card = art_make_card(suit, r.to_u8(), true)
+            let c = fresh_ctx(w, h, 0u64)
+            paint_card_face(mut c, w, h, card, ink, pal.back_gold)
+            assert c.dropped() == 0u64
+            assert c.len() <= ui.canvas.CTX_STROKES
+            assert c.tri_len() <= ui.canvas.CTX_TRIS
+            assert c.tri_len() > 0u64
+        }
+    }
+
+    // Card back.
+    let cb = fresh_ctx(w, h, 0u64)
+    paint_card_back(mut cb, w, h, pal.back_gold, pal.back_accent)
+    assert cb.dropped() == 0u64
+    assert cb.len() > 0u64 && cb.len() <= ui.canvas.CTX_STROKES
+    assert cb.tri_len() > 0u64 && cb.tri_len() <= ui.canvas.CTX_TRIS
+
+    // Hint ring.
+    let ch = fresh_ctx(w, h, 500000000u64)
+    paint_hint_ring(mut ch, w, h, pal.hint_glow)
+    assert ch.dropped() == 0u64
+    assert ch.len() > 0u64
+
+    // Stock reload icon.
+    let cr = fresh_ctx(w, h, 0u64)
+    paint_stock_reload(mut cr, w, h, pal.slot_text)
+    assert cr.dropped() == 0u64
+    assert cr.len() == 1u64
+    assert cr.tri_len() == 1u64
+
+    // Foundation watermarks.
+    for s_ix in 0u8..4u8 {
+        let cf = fresh_ctx(w, h, 0u64)
+        paint_foundation_watermark(mut cf, w, h, s_ix, pal.slot_text)
+        assert cf.dropped() == 0u64
+        assert cf.len() > 0u64
+        assert cf.tri_len() > 0u64
+    }
+
+    // Felt backdrop and confetti.
+    let cfb = fresh_ctx(1024.0, 662.0, 0u64)
+    paint_felt_backdrop(mut cfb, 1024.0, 662.0, pal)
+    assert cfb.dropped() == 0u64
+    assert cfb.len() > 0u64
+
+    let ccf = fresh_ctx(1024.0, 662.0, 1250000000u64)
+    paint_confetti(mut ccf, 1024.0, 662.0, 1250000000u64, pal)
+    assert ccf.dropped() == 0u64
+    assert ccf.tri_len() == 36u64
+}

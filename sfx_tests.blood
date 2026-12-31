@@ -1,0 +1,134 @@
+namespace sangria
+
+priv fn clip_for_kind(bank: SfxBank, kind: SfxKind) -> Vec<f32> {
+    let id = sfx_clip_id(kind).to_u64()
+    let start = bank.offsets[id]
+    let len = bank.lengths[id]
+    bank.samples.slice(start, start + len)
+}
+
+priv fn verify_clip_bounds(samples: [f32]) -> (f32, f32) {
+    assert samples.len >= 2u64
+    assert (samples.len % 2u64) == 0u64
+    let peak: f32 = 0.0
+    let sum_sq: f64 = 0.0
+    for i in 0u64..samples.len {
+        let s = samples[i]
+        assert std.f32.is_finite(s)
+        let a = std.f32.abs(s)
+        assert a <= 1.0
+        if a > peak {
+            peak = a
+        }
+        sum_sq += s.to_f64() * s.to_f64()
+    }
+    let rms = std.f64.sqrt(sum_sq / samples.len.to_f64()).to_f32()
+    assert peak > 0.01
+    assert rms > 0.001
+    (peak, rms)
+}
+
+priv fn clips_differ(a: [f32], b: [f32]) -> bool {
+    if a.len != b.len {
+        return true
+    }
+    let diff_sum: f64 = 0.0
+    for i in 0u64..a.len {
+        diff_sum += std.f64.abs(a[i].to_f64() - b[i].to_f64())
+    }
+    diff_sum > 0.05
+}
+
+test "sfx bank builds all clips non-empty, finite, and gain-bounded" {
+    let bank = SfxBank.build()
+    assert bank.offsets.len() == SFX_TOTAL_CLIPS.to_u64()
+    assert bank.lengths.len() == SFX_TOTAL_CLIPS.to_u64()
+
+    for step in 0u64..SFX_DEAL_VARIANTS {
+        let c = clip_for_kind(bank,.Deal { step: step.to_u8() })
+        let _ = verify_clip_bounds(c.view_of())
+    }
+
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Pickup).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Place).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Flip).view_of())
+
+    for rank in 1u64..=SFX_FOUNDATION_RANKS {
+        let c = clip_for_kind(bank,.Foundation { rank: rank.to_u8() })
+        let _ = verify_clip_bounds(c.view_of())
+    }
+
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Shuffle).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Undo).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Hint).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Invalid).view_of())
+    let _ = verify_clip_bounds(clip_for_kind(bank,.Win).view_of())
+}
+
+test "sfx clips are distinct across kinds, deal steps, and foundation ranks" {
+    let bank = SfxBank.build()
+
+    // Distinctness across different SFX kinds
+    let kinds: Vec<SfxKind> = [
+        .Deal { step: 0u8 },
+        .Pickup,
+        .Place,
+        .Flip,
+        .Foundation { rank: 1u8 },
+        .Shuffle,
+        .Undo,
+        .Hint,
+        .Invalid,
+        .Win,
+    ]
+    for i in 0u64..kinds.len() {
+        for j in (i + 1u64)..kinds.len() {
+            assert clips_differ(clip_for_kind(bank,kinds[i]).view_of(), clip_for_kind(bank,kinds[j]).view_of())
+        }
+    }
+
+    // Subtle pitch/pan variation across Deal steps
+    assert clips_differ(clip_for_kind(bank,.Deal { step: 0u8 }).view_of(), clip_for_kind(bank,.Deal { step: 13u8 }).view_of())
+    assert clips_differ(clip_for_kind(bank,.Deal { step: 3u8 }).view_of(), clip_for_kind(bank,.Deal { step: 24u8 }).view_of())
+
+    // Every foundation rank 1..=13 has a distinct ascending note
+    for r1 in 1u64..SFX_FOUNDATION_RANKS {
+        for r2 in (r1 + 1u64)..=SFX_FOUNDATION_RANKS {
+            assert clips_differ(
+                clip_for_kind(bank,.Foundation { rank: r1.to_u8() }).view_of(),
+                clip_for_kind(bank,.Foundation { rank: r2.to_u8() }).view_of(),
+            )
+        }
+    }
+}
+
+priv fn mix_clip_into(mut dst: [f32], clip: [f32], gain: f32) {
+    let n = std.num.min(dst.len, clip.len)
+    for i in 0u64..n {
+        let sum = dst[i] + clip[i] * gain
+        let abs_s = std.f32.abs(sum)
+        let limited = if abs_s > 0.75 {
+            let sign: f32 = if sum < 0.0 { -1.0 } else { 1.0 }
+            let over = (abs_s - 0.75) / 0.21
+            sign * (0.75 + 0.21 * audio.tanh7(over))
+        } else {
+            sum
+        }
+        dst[i] = audio.clamp_f32(limited, -0.96, 0.96)
+    }
+}
+
+test "sfx clip_id clamping and polyphonic mixing stay gain-bounded" {
+    assert sfx_clip_id(.Foundation { rank: 0u8 }) == sfx_clip_id(.Foundation { rank: 1u8 })
+    assert sfx_clip_id(.Foundation { rank: 99u8 }) == sfx_clip_id(.Foundation { rank: 13u8 })
+    assert sfx_clip_id(.Deal { step: 28u8 }) == sfx_clip_id(.Deal { step: 0u8 })
+
+    let bank = SfxBank.build()
+    let win_clip = clip_for_kind(bank,.Win)
+    let mix: Vec<f32> = Vec.filled(win_clip.len(), 0.0)
+    // Stack 6 overlapping loud clips and verify limiter keeps abs <= 1.0
+    for _ in 0u64..6u64 {
+        mix_clip_into(mut mix.items.slice_mut(0u64, mix.len()), win_clip.view_of(), 1.0)
+    }
+    let _ = verify_clip_bounds(mix.view_of())
+}

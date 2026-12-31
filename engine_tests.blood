@@ -1,0 +1,477 @@
+namespace sangria
+
+priv fn make_card(suit: Suit, rank: u8, face_up: bool) -> Card {
+    let id = (suit.index() * 13 + (rank.to_u64() - 1)).to_u8()
+    Card { id, suit, rank, face_up }
+}
+
+priv fn empty_game(draw_mode: DrawMode) -> Game {
+    let foundations: Vec<Vec<Card>> = []
+    for _ in 0u64..4u64 {
+        foundations.push([])
+    }
+    let tableau: Vec<Vec<Card>> = []
+    for _ in 0u64..7u64 {
+        tableau.push([])
+    }
+    Game {
+        stock: [],
+        waste: [],
+        foundations,
+        tableau,
+        draw_mode,
+        score: 0,
+        moves: 0,
+        recycles: 0,
+        seed: 0,
+        undo_stack: [],
+        started: false,
+        won: false,
+        last_flipped_id: .None,
+    }
+}
+
+test "suit and card helpers" {
+    assert !Suit.Spades.is_red()
+    assert Suit.Hearts.is_red()
+    assert Suit.Diamonds.is_red()
+    assert !Suit.Clubs.is_red()
+
+    assert Suit.Spades.symbol() == "♠"
+    assert Suit.Hearts.symbol() == "♥"
+    assert Suit.Diamonds.symbol() == "♦"
+    assert Suit.Clubs.symbol() == "♣"
+
+    for i in 0u64..4u64 {
+        assert Suit.from_index(i).index() == i
+    }
+
+    let ace = make_card(.Spades, 1, true)
+    let ten = make_card(.Hearts, 10, true)
+    let jack = make_card(.Diamonds, 11, true)
+    let queen = make_card(.Clubs, 12, true)
+    let king = make_card(.Spades, 13, false)
+
+    assert ace.rank_label() == "A"
+    assert ten.rank_label() == "10"
+    assert jack.rank_label() == "J"
+    assert queen.rank_label() == "Q"
+    assert king.rank_label() == "K"
+    assert !ace.is_red()
+    assert ten.is_red()
+    assert jack.is_red()
+    assert !queen.is_red()
+    assert ace.id == 0u8
+    assert king.id == 12u8
+    assert ten.id == 22u8
+}
+
+test "new_game deals 52 unique cards in klondike layout" {
+    let g = new_game(12345u64, .DrawOne)
+    assert g.stock.len() == 24
+    assert g.waste.is_empty()
+    assert g.foundations.len() == 4
+    assert g.tableau.len() == 7
+    assert g.score == 0
+    assert g.moves == 0
+    assert g.recycles == 0
+    assert g.seed == 12345u64
+    assert !g.started
+    assert !g.won
+    assert g.last_flipped_id is .None
+    assert !can_undo(g)
+    assert foundation_count(g) == 0
+
+    let seen: Vec<bool> = Vec.filled(52, false)
+    for c in g.stock {
+        assert !c.face_up
+        let ix = c.id.to_u64()
+        assert !seen[ix]
+        seen[ix] = true
+    }
+
+    for col in 0u64..7u64 {
+        let pile = g.tableau[col]
+        assert pile.len() == col + 1
+        for row in 0u64..pile.len() {
+            let c = pile[row]
+            assert c.face_up == (row == col)
+            let ix = c.id.to_u64()
+            assert !seen[ix]
+            seen[ix] = true
+        }
+    }
+
+    for ok in seen {
+        assert ok
+    }
+
+    // Deterministic seeding check
+    let g2 = Game.new_game(12345u64, .DrawOne)
+    assert g2.stock == g.stock
+    assert g2.tableau == g.tableau
+
+    let g3 = new_game(99999u64, .DrawOne)
+    assert g3.stock != g.stock
+}
+
+test "draw_stock draw one and recycle order and penalty" {
+    let g = empty_game(.DrawOne)
+    let c1 = make_card(.Spades, 1, false)
+    let c2 = make_card(.Hearts, 2, false)
+    let c3 = make_card(.Clubs, 3, false)
+    // Top of stock is the end of Vec (c3 drawn first, then c2, then c1)
+    g.stock.push(c1)
+    g.stock.push(c2)
+    g.stock.push(c3)
+    g.score = 150
+
+    assert draw_stock(mut g)
+    assert g.started
+    assert g.moves == 1
+    assert g.stock.len() == 2
+    assert g.waste.len() == 1
+    assert g.waste[0].id == c3.id && g.waste[0].face_up
+
+    assert draw_stock(mut g)
+    assert draw_stock(mut g)
+    assert g.stock.is_empty()
+    assert g.waste.len() == 3
+    assert g.waste[0].id == c3.id
+    assert g.waste[1].id == c2.id
+    assert g.waste[2].id == c1.id
+
+    // Recycle waste back into stock in reverse order, -100 penalty for DrawOne
+    assert draw_stock(mut g)
+    assert g.waste.is_empty()
+    assert g.stock.len() == 3
+    assert g.recycles == 1
+    assert g.score == 50
+    for c in g.stock {
+        assert !c.face_up
+    }
+
+    // Next draw must yield c3 (first-drawn card) first again
+    assert draw_stock(mut g)
+    assert g.waste[0].id == c3.id
+
+    // Second recycle clamps score at 0
+    assert draw_stock(mut g)
+    assert draw_stock(mut g)
+    assert draw_stock(mut g)
+    assert g.recycles == 2
+    assert g.score == 0
+
+    // Empty stock and waste returns false
+    let empty = empty_game(.DrawOne)
+    assert !draw_stock(mut empty)
+}
+
+test "draw_stock draw three handles partial tail and 4th recycle penalty" {
+    let g = empty_game(.DrawThree)
+    for r in 1u8..=5u8 {
+        g.stock.push(make_card(.Spades, r, false))
+    }
+    g.score = 50
+
+    // First draw: 3 cards (ranks 5, 4, 3)
+    assert draw_stock(mut g)
+    assert g.stock.len() == 2
+    assert g.waste.len() == 3
+    assert g.waste[0].rank == 5
+    assert g.waste[1].rank == 4
+    assert g.waste[2].rank == 3
+
+    // Second draw: remaining 2 cards (ranks 2, 1)
+    assert draw_stock(mut g)
+    assert g.stock.is_empty()
+    assert g.waste.len() == 5
+    assert g.waste[3].rank == 2
+    assert g.waste[4].rank == 1
+
+    // Recycles 1, 2, 3 have no penalty in DrawThree
+    for pass in 1u64..=3u64 {
+        assert draw_stock(mut g)
+        assert g.recycles == pass
+        assert g.score == 50
+        assert g.stock.len() == 5
+        assert draw_stock(mut g)
+        assert g.waste[0].rank == 5
+        assert draw_stock(mut g)
+    }
+
+    // 4th recycle applies -20 penalty
+    assert draw_stock(mut g)
+    assert g.recycles == 4
+    assert g.score == 30
+}
+
+test "can_move and apply_move validation, scoring, flipping, win" {
+    let g = empty_game(.DrawOne)
+    let ace_s = make_card(.Spades, 1, true)
+    let two_s = make_card(.Spades, 2, true)
+    let queen_h = make_card(.Hearts, 12, true)
+    let king_s = make_card(.Spades, 13, true)
+    let hidden_c = make_card(.Clubs, 4, false)
+    let jack_c = make_card(.Clubs, 11, true)
+
+    g.waste.push(ace_s)
+    g.tableau[0].push(hidden_c)
+    g.tableau[0].push(jack_c)
+    g.tableau[1].push(king_s)
+    g.tableau[1].push(queen_h)
+    g.tableau[2].push(two_s)
+
+    // Invalid targets / sources
+    assert !can_move(g, .Waste, 0, .Stock)
+    assert !can_move(g, .Waste, 0, .Waste)
+    assert !can_move(g, .Tableau { ix: 0 }, 0, .Tableau { ix: 2 }) // face_down
+    assert !can_move(g, .Tableau { ix: 1 }, 0, .Foundation { ix: 0 }) // multi-card to foundation
+    assert !can_move(g, .Tableau { ix: 0 }, 1, .Tableau { ix: 0 }) // same pile
+    assert !can_move(g, .Tableau { ix: 0 }, 1, .Tableau { ix: 3 }) // non-king to empty
+
+    // Waste Ace -> Foundation 0 (+10)
+    assert apply_move(mut g, .Waste, 0, .Foundation { ix: 0 })
+    assert g.score == 10
+    assert g.moves == 1
+    assert g.started
+    assert g.last_flipped_id is .None
+
+    // Tableau 2 (2♠) -> Foundation 0 (+10)
+    assert apply_move(mut g, .Tableau { ix: 2 }, 0, .Foundation { ix: 0 })
+    assert g.score == 20
+    assert foundation_count(g) == 2
+
+    // Tableau 0 (J♣ over hidden 4♣) -> Tableau 1 (Q♥) flips 4♣ (+5)
+    assert apply_move(mut g, .Tableau { ix: 0 }, 1, .Tableau { ix: 1 })
+    assert g.score == 25
+    assert g.last_flipped_id == .Some(hidden_c.id)
+    assert g.tableau[0].len() == 1
+    assert g.tableau[0][0].face_up
+
+    // Moving multi-card stack (Q♥, J♣) -> empty Tableau 3 fails (Q♥ is not King)
+    assert !can_move(g, .Tableau { ix: 1 }, 1, .Tableau { ix: 3 })
+    // Moving King stack (K♠, Q♥, J♣) -> empty Tableau 3 succeeds, clears last_flipped_id
+    assert apply_move(mut g, .Tableau { ix: 1 }, 0, .Tableau { ix: 3 })
+    assert g.tableau[1].is_empty()
+    assert g.tableau[3].len() == 3
+    assert g.last_flipped_id is .None
+
+    // Foundation -> Tableau (-15)
+    // Put 3♥ on Tableau 4 so 2♠ from Foundation 0 can move onto it
+    g.tableau[4].push(make_card(.Hearts, 3, true))
+    assert apply_move(mut g, .Foundation { ix: 0 }, 1, .Tableau { ix: 4 })
+    assert g.score == 10 // 25 - 15
+    // Move back, then test score clamp at 0
+    g.score = 5
+    assert apply_move(mut g, .Tableau { ix: 4 }, 1, .Foundation { ix: 0 })
+    assert g.score == 15
+    g.score = 5
+    assert apply_move(mut g, .Foundation { ix: 0 }, 1, .Tableau { ix: 4 })
+    assert g.score == 0
+
+    // Waste -> Tableau (+5)
+    g.waste.push(make_card(.Diamonds, 10, true))
+    assert apply_move(mut g, .Waste, 0, .Tableau { ix: 3 })
+    assert g.score == 5
+}
+
+test "win condition when all 52 cards reach foundations" {
+    let g = empty_game(.DrawOne)
+    for s_ix in 0u64..4u64 {
+        let suit = Suit.from_index(s_ix)
+        let max_r: u8 = if s_ix == 3 { 12 } else { 13 }
+        for r in 1u8..=max_r {
+            g.foundations[s_ix].push(make_card(suit, r, true))
+        }
+    }
+    g.tableau[0].push(make_card(.Clubs, 13, true))
+    assert !g.won
+    assert foundation_count(g) == 51
+
+    assert apply_move(mut g, .Tableau { ix: 0 }, 0, .Foundation { ix: 3 })
+    assert g.won
+    assert foundation_count(g) == 52
+
+    // Undo clears won flag
+    assert undo(mut g)
+    assert !g.won
+    assert foundation_count(g) == 51
+}
+
+test "undo restores moves, flips, draws, and recycles" {
+    let g = new_game(77u64, .DrawOne)
+    let orig_stock = g.stock.clone()
+    let orig_tableau = g.tableau.clone()
+
+    assert !undo(mut g)
+    assert draw_stock(mut g)
+    assert g.moves == 1
+    assert can_undo(g)
+
+    assert undo(mut g)
+    assert g.moves == 0
+    assert !can_undo(g)
+    assert g.stock == orig_stock
+    assert g.tableau == orig_tableau
+    assert g.waste.is_empty()
+}
+
+test "auto_move_for priority and skipping pointless king move" {
+    let g = empty_game(.DrawOne)
+    let ace_h = make_card(.Hearts, 1, true)
+    let king_s = make_card(.Spades, 13, true)
+    let queen_d = make_card(.Diamonds, 12, true)
+
+    // Ace in tableau prefers Foundation over empty/other Tableau
+    g.tableau[0].push(ace_h)
+    assert auto_move_for(g, .Tableau { ix: 0 }, 0) == .Some(.Foundation { ix: 0 })
+
+    // King at index 0 of tableau should NOT move to empty tableau
+    g.tableau[1].push(king_s)
+    assert auto_move_for(g, .Tableau { ix: 1 }, 0) is .None
+
+    // King at index 1 (over face-down card) DOES move to first empty tableau (col 3)
+    g.tableau[2].push(make_card(.Clubs, 5, false))
+    g.tableau[2].push(king_s)
+    assert auto_move_for(g, .Tableau { ix: 2 }, 1) == .Some(.Tableau { ix: 3 })
+
+    // Queen prefers non-empty tableau (onto King in col 1) over empty col 3
+    g.tableau[3].push(queen_d)
+    assert auto_move_for(g, .Tableau { ix: 3 }, 0) == .Some(.Tableau { ix: 1 })
+
+    // Foundation card should not bounce to another empty Foundation
+    g.foundations[0].push(ace_h)
+    assert auto_move_for(g, .Foundation { ix: 0 }, 0) is .None
+}
+
+test "find_hint priorities and ping-pong avoidance" {
+    // Priority 1: Foundation move from Waste/Tableau
+    let g1 = empty_game(.DrawOne)
+    g1.waste.push(make_card(.Spades, 1, true))
+    g1.tableau[0].push(make_card(.Hearts, 1, true))
+    assert find_hint(g1) == .Some(Hint { src: .Waste, card_ix: 0, dst: .Foundation { ix: 0 } })
+
+    // Priority 2: Tableau run uncovering face-down card
+    let g2 = empty_game(.DrawOne)
+    g2.tableau[0].push(make_card(.Clubs, 2, false))
+    g2.tableau[0].push(make_card(.Hearts, 7, true))
+    g2.tableau[1].push(make_card(.Spades, 8, true))
+    g2.waste.push(make_card(.Diamonds, 7, true))
+    assert find_hint(g2) == .Some(Hint { src: .Tableau { ix: 0 }, card_ix: 1, dst: .Tableau { ix: 1 } })
+
+    // Priority 3: Waste to Tableau when no Foundation/flip moves exist
+    let g3 = empty_game(.DrawOne)
+    g3.waste.push(make_card(.Diamonds, 7, true))
+    g3.tableau[1].push(make_card(.Spades, 8, true))
+    assert find_hint(g3) == .Some(Hint { src: .Waste, card_ix: 0, dst: .Tableau { ix: 1 } })
+
+    // Priority 4a: Frees a column (non-King at index 0)
+    let g4 = empty_game(.DrawOne)
+    g4.tableau[0].push(make_card(.Hearts, 7, true))
+    g4.tableau[1].push(make_card(.Spades, 8, true))
+    assert find_hint(g4) == .Some(Hint { src: .Tableau { ix: 0 }, card_ix: 0, dst: .Tableau { ix: 1 } })
+
+    // Priority 4b: Avoids ping-pong between two same-rank Kings when nothing unlocked
+    let g_ping = empty_game(.DrawOne)
+    g_ping.tableau[0].push(make_card(.Spades, 13, true))
+    g_ping.tableau[0].push(make_card(.Hearts, 12, true))
+    g_ping.tableau[1].push(make_card(.Clubs, 13, true))
+    assert find_hint(g_ping) is .None
+
+    // Priority 4c: Unlocks a Foundation move when parent can move to Foundation
+    g_ping.foundations[0].push(make_card(.Spades, 12, true))
+    // Wait: make Foundations 0..12 for Spades so K♠ can go to Foundation 0
+    for r in 1u8..=11u8 {
+        g_ping.foundations[0].push(make_card(.Spades, r, true))
+    }
+    // Fix foundation order cleanly:
+    g_ping.foundations[0].clear()
+    for r in 1u8..=12u8 {
+        g_ping.foundations[0].push(make_card(.Spades, r, true))
+    }
+    assert find_hint(g_ping) == .Some(Hint { src: .Tableau { ix: 0 }, card_ix: 1, dst: .Tableau { ix: 1 } })
+
+    // Priority 5: Stock draw hint
+    let g5 = empty_game(.DrawOne)
+    g5.stock.push(make_card(.Spades, 5, false))
+    assert find_hint(g5) == .Some(Hint { src: .Stock, card_ix: 0, dst: .Waste })
+}
+
+test "can_auto_complete and step_auto_complete" {
+    let g = empty_game(.DrawOne)
+    // Put all 13 cards of Spades/Hearts/Diamonds/Clubs split across tableau face-up
+    // Simpler: fill foundations up to 11, put 12s and 13s in tableau
+    for s_ix in 0u64..4u64 {
+        let suit = Suit.from_index(s_ix)
+        for r in 1u8..=11u8 {
+            g.foundations[s_ix].push(make_card(suit, r, true))
+        }
+    }
+    // Tableau 0 has [K♠, Q♠] (Wait: put Q♥ on col 0, K♠ on col 1, Q♠ on col 2, etc.)
+    g.tableau[0].push(make_card(.Spades, 13, true))
+    g.tableau[1].push(make_card(.Spades, 12, true))
+    g.tableau[2].push(make_card(.Hearts, 13, true))
+    g.tableau[3].push(make_card(.Hearts, 12, true))
+    g.tableau[4].push(make_card(.Diamonds, 13, true))
+    g.tableau[5].push(make_card(.Diamonds, 12, true))
+    g.tableau[6].push(make_card(.Clubs, 13, true))
+    g.tableau[6].push(make_card(.Clubs, 12, true))
+
+    // Not auto-completable while stock has a card
+    g.stock.push(make_card(.Clubs, 1, false))
+    assert !can_auto_complete(g)
+    let _ = g.stock.try_pop()
+
+    assert can_auto_complete(g)
+
+    // Lowest rank (12) goes before 13
+    let c_id = step_auto_complete(mut g)
+    assert c_id == .Some(make_card(.Spades, 12, true).id)
+
+    while step_auto_complete(mut g) is .Some(_) {}
+    assert g.won
+    assert foundation_count(g) == 52
+    assert !can_auto_complete(g)
+}
+
+test "find_card, pile_len, and pile_card locate cards across all piles" {
+    let g = new_game(5u64, .DrawOne)
+    let _ = draw_stock(mut g)
+    let waste_card = pile_card(g, .Waste, 0)
+    assert waste_card is .Some(_)
+    if waste_card is .Some(wc) {
+        assert find_card(g, wc.id) == .Some(CardLoc { pile: .Waste, index: 0 })
+    }
+
+    assert pile_len(g, .Stock) == 23
+    assert pile_len(g, .Tableau { ix: 6 }) == 7
+    assert pile_card(g, .Tableau { ix: 9 }, 0) is .None
+    assert pile_len(g, .Foundation { ix: 9 }) == 0
+
+    let tab_card = g.tableau[3][2]
+    assert find_card(g, tab_card.id) == .Some(CardLoc { pile: .Tableau { ix: 3 }, index: 2 })
+}
+
+test "Game method call forms match free functions" {
+    let g = Game.new_game(42u64, .DrawOne)
+    assert g.pile_len(.Stock) == 24
+    assert g.pile_card(.Stock, 0) is .Some(_)
+    assert !g.can_undo()
+    assert g.foundation_count() == 0
+    assert g.draw_stock()
+    assert g.can_undo()
+    assert g.find_hint() is .Some(_)
+    let _ = g.auto_move_for(.Waste, 0)
+    assert !g.can_move(.Waste, 0, .Stock)
+    assert !g.apply_move(.Waste, 0, .Stock)
+    assert !g.can_auto_complete()
+    if g.pile_card(.Waste, 0) is .Some(wc) {
+        assert g.find_card(wc.id) == .Some(CardLoc { pile: .Waste, index: 0 })
+    }
+    let _ = g.step_auto_complete()
+    assert g.undo()
+    let empty = empty_game(.DrawOne)
+    assert empty.step_auto_complete() is .None
+}
+

@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Blood Check, Lint & Test (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang and Linux UI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-keysyms1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
+            libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libvulkan-dev \
+            libpulse-dev libasound2-dev
+
+      - name: Install Blood v0.0.26
+        run: |
+          set -euo pipefail
+          ver=0.0.26
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${ver}/blood-${ver}-linux-x86_64.tar.gz" -o "$tmp/blood.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${ver}/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  blood-${ver}-linux-x86_64.tar.gz\$" SHA256SUMS.txt | sed "s/blood-${ver}-linux-x86_64.tar.gz/blood.tar.gz/" | sha256sum -c -)
+          mkdir -p "$dir"
+          tar -xzf "$tmp/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          rm -rf "$tmp"
+
+      - name: Fetch locked packages
+        run: blood pkg fetch --frozen
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
+
+  web-syntax:
+    name: Validate Website & Web Edition
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check website/app.js
+          node --check website/play/play.js
+          test -f website/index.html
+          test -f website/play/index.html
+          test -f website/assets/shot-velvet.png
+          test -f website/assets/shot-emerald.png
+          test -f website/assets/shot-midnight.png
+          test -f website/assets/shot-victory.png

@@ -1,0 +1,315 @@
+namespace sangria
+
+pub const SFX_SAMPLE_RATE: u32 = 48000u32
+pub const SFX_DEAL_VARIANTS: u64 = 28u64
+pub const SFX_FOUNDATION_RANKS: u64 = 13u64
+pub const SFX_TOTAL_CLIPS: u32 = 49u32
+
+@derive(Copy, Eq)
+pub enum SfxKind {
+    Deal { step: u8 }
+    Pickup
+    Place
+    Flip
+    Foundation { rank: u8 }
+    Shuffle
+    Undo
+    Hint
+    Invalid
+    Win
+}
+
+priv extern service AudioOut {
+    fn open(sample_rate: u32, clip_count: u32) -> u64 = "sangria_audio_open"
+    fn set_clip(handle: u64, clip_id: u32, samples: [f32]) = "sangria_audio_set_clip"
+    fn start(handle: u64) -> i32 = "sangria_audio_start"
+    fn play(handle: u64, clip_id: u32) = "sangria_audio_play"
+    fn set_muted(handle: u64, muted: u8) = "sangria_audio_set_muted"
+    fn close(handle: u64) = "sangria_audio_close"
+}
+
+pub struct SfxBank {
+    pub samples: Vec<f32>
+    pub offsets: Vec<u64>
+    pub lengths: Vec<u64>
+}
+
+pub linear struct SfxPlayer {
+    priv handle: u64
+    priv muted: bool
+}
+
+pub fn sfx_clip_id(kind: SfxKind) -> u32 {
+    match kind {
+        .Deal { step } => (step.to_u64() % SFX_DEAL_VARIANTS).to_u32()
+        .Pickup => 28u32
+        .Place => 29u32
+        .Flip => 30u32
+        .Foundation { rank } => {
+            let clamped = std.num.clamp(rank.to_u64(), 1u64, SFX_FOUNDATION_RANKS)
+            31u32 + (clamped - 1u64).to_u32()
+        }
+        .Shuffle => 44u32
+        .Undo => 45u32
+        .Hint => 46u32
+        .Invalid => 47u32
+        .Win => 48u32
+    }
+}
+
+priv fn make_track(dur_ms: f64, seed: u64) -> audio.sfx.Track {
+    let tr = audio.sfx.Track.new(audio.ms_to_ns(dur_ms), SFX_SAMPLE_RATE)
+    tr.rng = seed
+    tr
+}
+
+priv fn finalize_track(mut tr: audio.sfx.Track, target_peak: f64) -> Vec<f32> {
+    let n = tr.samples.len()
+    let frames = n / 2u64
+    if frames == 0u64 {
+        return []
+    }
+
+    // Gentle 2ms end-of-clip cosine taper so playback never clicks.
+    let fade_frames = std.num.min(frames, 96u64)
+    for fi in 0u64..fade_frames {
+        let idx = (frames - fade_frames + fi) * 2u64
+        let u = (fi + 1u64).to_f64() / fade_frames.to_f64()
+        let w = (0.5 * (1.0 + std.f64.cos(std.f64.PI * u))).to_f32()
+        tr.samples[idx] = tr.samples[idx] * w
+        tr.samples[idx + 1u64] = tr.samples[idx + 1u64] * w
+    }
+
+    let pk: f64 = 0.0
+    for i in 0u64..n {
+        let s = tr.samples[i]
+        if std.f32.is_finite(s) {
+            let a = std.f32.abs(s).to_f64()
+            if a > pk {
+                pk = a
+            }
+        } else {
+            tr.samples[i] = 0.0
+        }
+    }
+
+    let mul = if pk > 1.0e-6 { target_peak / pk } else { 1.0 }
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    audio.apply_true_peak_limiter(tr.samples.view_of(), mut out, SFX_SAMPLE_RATE, mul, target_peak)
+    for i in 0u64..n {
+        let s = out[i]
+        out[i] = if std.f32.is_finite(s) {
+            audio.clamp_f32(s, -0.96, 0.96)
+        } else {
+            0.0
+        }
+    }
+    out
+}
+
+priv fn synth_deal(step: u8) -> Vec<f32> {
+    let idx = step.to_u64() % SFX_DEAL_VARIANTS
+    let u = idx.to_f64() / (SFX_DEAL_VARIANTS - 1u64).to_f64()
+    let col = idx % 7u64
+    let pan = (-0.28 + (col.to_f64() / 6.0) * 0.56).to_f32()
+    let tr = make_track(52.0, 0xD3A1_0001u64 + idx * 0x9E37u64)
+
+    // Crisp papery deal brush + subtle pitch/brightness climb across the cascade
+    let brush_hz = 2500.0 + u * 520.0
+    tr.brush(0u64, 34.0, brush_hz, pan, 0.34)
+    tr.brush(audio.ms_to_ns(6.0), 18.0, 4200.0 + u * 600.0, pan, 0.16)
+    tr.strike(audio.ms_to_ns(12.0), .Felt, 168.0 + u * 44.0, 24.0, 0.36, pan, 0.20)
+    finalize_track(mut tr, 0.24)
+}
+
+priv fn synth_pickup() -> Vec<f32> {
+    let tr = make_track(34.0, 0x91C0_0002u64)
+    // Delicate 25ms papery lift flick
+    tr.brush(0u64, 22.0, 3450.0, 0.0, 0.34)
+    tr.strike(audio.ms_to_ns(2.0), .Wood, 540.0, 18.0, 0.52, 0.0, 0.14)
+    finalize_track(mut tr, 0.22)
+}
+
+priv fn synth_place() -> Vec<f32> {
+    let tr = make_track(64.0, 0x91AC_0003u64)
+    // Warm soft felt thud + crisp card snap
+    tr.strike(0u64, .Felt, 152.0, 50.0, 0.34, 0.0, 0.42)
+    tr.tap(0u64, 195.0, 0.52, 34.0, 0.14, 0.0, 0.24)
+    tr.brush(audio.ms_to_ns(3.0), 26.0, 3050.0, 0.0, 0.22)
+    finalize_track(mut tr, 0.36)
+}
+
+priv fn synth_flip() -> Vec<f32> {
+    let tr = make_track(72.0, 0xF119_0004u64)
+    // Airy crisp paper-turn snap
+    tr.friction(0u64, 52.0, 1150.0, 3350.0, -0.14, 0.14, 0.32)
+    tr.strike(audio.ms_to_ns(22.0), .Wood, 660.0, 24.0, 0.62, 0.06, 0.16)
+    tr.strike(audio.ms_to_ns(30.0), .Felt, 205.0, 28.0, 0.35, 0.10, 0.16)
+    finalize_track(mut tr, 0.32)
+}
+
+priv fn foundation_freq_hz(rank: u8) -> f64 {
+    // Warm C major pentatonic ladder across ranks 1..=13 (C4 .. E6)
+    let r = std.num.clamp(rank.to_u64(), 1u64, 13u64)
+    match r {
+        1u64 => 261.6256   // C4
+        2u64 => 293.6648   // D4
+        3u64 => 329.6276   // E4
+        4u64 => 391.9954   // G4
+        5u64 => 440.0000   // A4
+        6u64 => 523.2511   // C5
+        7u64 => 587.3295   // D5
+        8u64 => 659.2551   // E5
+        9u64 => 783.9909   // G5
+        10u64 => 880.0000  // A5
+        11u64 => 1046.5023 // C6
+        12u64 => 1174.6591 // D6
+        _ => 1318.5102     // E6
+    }
+}
+
+priv fn synth_foundation(rank: u8) -> Vec<f32> {
+    let r = std.num.clamp(rank.to_u64(), 1u64, 13u64)
+    let freq = foundation_freq_hz(rank)
+    let pan = (-0.18 + ((r - 1u64).to_f64() / 12.0) * 0.36).to_f32()
+    let tr = make_track(270.0, 0xF0AD_0010u64 + r * 0x101u64)
+
+    // Soft card snap + warm marimba wood strike + gentle harp harmonic shimmer
+    tr.brush(0u64, 20.0, 2900.0, pan, 0.14)
+    tr.strike(0u64, .Wood, freq, 210.0, 0.44, pan, 0.34)
+    tr.chime(audio.ms_to_ns(2.0), freq, 240.0, 0.18, pan * 0.6, 0.20)
+    tr.add_early_reflections(0.14)
+    finalize_track(mut tr, 0.34)
+}
+
+priv fn synth_shuffle() -> Vec<f32> {
+    let tr = make_track(210.0, 0x54FF_0005u64)
+    // Quick 6-flutter dealer riffle + soft felt deck settle
+    let offsets: [f64; 6] = [0.0, 22.0, 45.0, 69.0, 95.0, 122.0]
+    let freqs: [f64; 6] = [2100.0, 2380.0, 2640.0, 2920.0, 3180.0, 3420.0]
+    for i in 0u64..6u64 {
+        let pan = (-0.24 + (i.to_f64() / 5.0) * 0.48).to_f32()
+        let t_ns = audio.ms_to_ns(offsets[i])
+        tr.brush(t_ns, 26.0, freqs[i], pan, 0.28)
+        tr.strike(t_ns + audio.ms_to_ns(4.0), .Felt, 175.0 + i.to_f64() * 14.0, 20.0, 0.35, pan, 0.14)
+    }
+    tr.strike(audio.ms_to_ns(148.0), .Felt, 150.0, 46.0, 0.32, 0.0, 0.26)
+    finalize_track(mut tr, 0.34)
+}
+
+priv fn synth_undo() -> Vec<f32> {
+    let tr = make_track(115.0, 0xAD00_0006u64)
+    // Gentle descending wooden tick + soft paper whoosh
+    tr.friction(0u64, 72.0, 2300.0, 820.0, 0.16, -0.16, 0.22)
+    tr.strike(0u64, .Wood, 440.0, 46.0, 0.44, 0.06, 0.22)
+    tr.strike(audio.ms_to_ns(28.0), .Wood, 329.63, 56.0, 0.38, -0.06, 0.20)
+    finalize_track(mut tr, 0.28)
+}
+
+priv fn synth_hint() -> Vec<f32> {
+    let tr = make_track(310.0, 0x41A7_0007u64)
+    // Soft warm shimmering bell ping
+    tr.strike(0u64, .Glass, 783.99, 250.0, 0.46, -0.06, 0.22)
+    tr.chime(audio.ms_to_ns(10.0), 1174.66, 270.0, 0.14, 0.08, 0.18)
+    tr.add_early_reflections(0.18)
+    finalize_track(mut tr, 0.28)
+}
+
+priv fn synth_invalid() -> Vec<f32> {
+    let tr = make_track(84.0, 0x1A7A_0008u64)
+    // Subtle low muted wood/felt thump (never harsh)
+    tr.strike(0u64, .Felt, 116.0, 62.0, 0.24, 0.0, 0.32)
+    tr.tap(0u64, 138.0, 0.56, 48.0, 0.05, 0.0, 0.20)
+    finalize_track(mut tr, 0.30)
+}
+
+priv fn synth_win() -> Vec<f32> {
+    let tr = make_track(1450.0, 0x71C7_0009u64)
+    // Celebratory warm ascending Cmaj9 arpeggio fanfare
+    let notes: [f64; 8] = [261.63, 329.63, 392.00, 493.88, 587.33, 783.99, 1046.50, 1174.66]
+    let times: [f64; 8] = [0.0, 68.0, 136.0, 204.0, 278.0, 358.0, 444.0, 536.0]
+    for i in 0u64..8u64 {
+        let pan = (-0.34 + (i.to_f64() / 7.0) * 0.68).to_f32()
+        let t_ns = audio.ms_to_ns(times[i])
+        let dur = 360.0 + i.to_f64() * 48.0
+        tr.strike(t_ns, .Wood, notes[i], dur, 0.48, pan, 0.24)
+        tr.chime(t_ns + audio.ms_to_ns(4.0), notes[i], dur + 140.0, 0.16, pan, 0.18)
+    }
+    // Warm final sparkle shimmer on C6 + G5
+    tr.strike(audio.ms_to_ns(544.0), .Bell, 1046.50, 760.0, 0.52, 0.0, 0.14)
+    tr.add_early_reflections(0.24)
+    finalize_track(mut tr, 0.56)
+}
+
+priv fn push_clip(mut samples: Vec<f32>, mut offsets: Vec<u64>, mut lengths: Vec<u64>, clip: [f32]) {
+    offsets.push(samples.len())
+    lengths.push(clip.len)
+    for i in 0u64..clip.len {
+        samples.push(clip[i])
+    }
+}
+
+pub fn SfxBank.build() -> SfxBank {
+    let samples: Vec<f32> = Vec.with_capacity(262144u64)
+    let offsets: Vec<u64> = Vec.with_capacity(SFX_TOTAL_CLIPS.to_u64())
+    let lengths: Vec<u64> = Vec.with_capacity(SFX_TOTAL_CLIPS.to_u64())
+    for step in 0u64..SFX_DEAL_VARIANTS {
+        push_clip(mut samples, mut offsets, mut lengths, synth_deal(step.to_u8()).view_of())
+    }
+    push_clip(mut samples, mut offsets, mut lengths, synth_pickup().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_place().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_flip().view_of())
+    for rank in 1u64..=SFX_FOUNDATION_RANKS {
+        push_clip(mut samples, mut offsets, mut lengths, synth_foundation(rank.to_u8()).view_of())
+    }
+    push_clip(mut samples, mut offsets, mut lengths, synth_shuffle().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_undo().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_hint().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_invalid().view_of())
+    push_clip(mut samples, mut offsets, mut lengths, synth_win().view_of())
+    SfxBank { samples, offsets, lengths }
+}
+
+pub fn SfxPlayer.open(bank: SfxBank) -> SfxPlayer needs { AudioOut } {
+    let count = bank.offsets.len().to_u32()
+    let handle = AudioOut.open(SFX_SAMPLE_RATE, count)
+    if handle == 0u64 {
+        return SfxPlayer { handle: 0u64, muted: false }
+    }
+    let all = bank.samples.view_of()
+    for i in 0u64..bank.offsets.len() {
+        let start = bank.offsets[i]
+        let len = bank.lengths[i]
+        AudioOut.set_clip(handle, i.to_u32(), all[start..(start + len)])
+    }
+    if AudioOut.start(handle) == 0 {
+        AudioOut.close(handle)
+        return SfxPlayer { handle: 0u64, muted: false }
+    }
+    SfxPlayer { handle, muted: false }
+}
+
+pub fn SfxPlayer.set_muted(mut p: SfxPlayer, muted: bool) needs { AudioOut } {
+    if p.muted != muted {
+        p.muted = muted
+        if p.handle != 0u64 {
+            AudioOut.set_muted(p.handle, if muted { 1u8 } else { 0u8 })
+        }
+    }
+}
+
+pub fn SfxPlayer.flush(p: SfxPlayer, mut queue: Vec<SfxKind>) needs { AudioOut } {
+    if p.handle != 0u64 && !p.muted {
+        for i in 0u64..queue.len() {
+            AudioOut.play(p.handle, sfx_clip_id(queue[i]))
+        }
+    }
+    queue.clear()
+}
+
+pub fn SfxPlayer.close(move p: SfxPlayer) needs { AudioOut } {
+    let SfxPlayer { handle, muted: _ } = move p
+    if handle != 0u64 {
+        AudioOut.close(handle)
+    }
+}

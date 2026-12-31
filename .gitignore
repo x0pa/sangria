@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/solitaire
+/sangria
+dist/
+*.tar.gz
+*.zip
+*.deb
+SHA256SUMS.txt

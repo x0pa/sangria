@@ -1,0 +1,28 @@
+Package {
+    name: "sangria"
+    version: "0.1.0"
+    entry: "sangria.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "audio", source: .Blood },
+        Dep { name: "audio.sfx", source: .Blood },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["sangria_audio_*"]
+        linux: Link {
+            c_sources: ["audio_out.c"]
+            c_flags: ["-std=c23"]
+            ld_flags: ["-pthread"]
+        }
+        macos: Link {
+            c_sources: ["audio_out_stub.c"]
+            c_flags: ["-std=c11"]
+        }
+        windows: Link {
+            c_sources: ["audio_out_stub.c"]
+            c_flags: ["-std=c11"]
+        }
+    } }
+}

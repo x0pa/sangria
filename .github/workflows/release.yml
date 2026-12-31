@@ -1,0 +1,189 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VER: "0.0.26"
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld pkg-config libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-keysyms1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
+            libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libvulkan-dev \
+            libpulse-dev libasound2-dev
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-linux-x86_64.tar.gz" -o "$tmp/blood.tar.gz"
+          mkdir -p "$dir"
+          tar -xzf "$tmp/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          rm -rf "$tmp"
+
+      - name: Build release binary
+        run: |
+          blood pkg fetch --frozen
+          blood build --release sangria.main -o sangria
+
+      - name: Package Linux archive and Debian/Ubuntu .deb
+        run: |
+          chmod +x packaging/build-deb.sh
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$VERSION" == "$GITHUB_REF_NAME" ]]; then VERSION="0.1.0"; fi
+          mkdir -p dist/sangria-linux-x86_64
+          cp sangria play.sh README.md LICENSE dist/sangria-linux-x86_64/
+          chmod +x dist/sangria-linux-x86_64/sangria dist/sangria-linux-x86_64/play.sh
+          tar -C dist -czf dist/sangria-linux-x86_64.tar.gz sangria-linux-x86_64
+          ./packaging/build-deb.sh "$VERSION" amd64 ./sangria dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            dist/sangria-linux-x86_64.tar.gz
+            dist/sangria_*_amd64.deb
+
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}/blood-${BLOOD_VER}-macos-arm64.tar.gz" -o "$tmp/blood.tar.gz"
+          mkdir -p "$dir"
+          tar -xzf "$tmp/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          rm -rf "$tmp"
+
+      - name: Build release binary
+        run: |
+          blood pkg fetch --frozen
+          blood build --release sangria.main -o sangria
+
+      - name: Package macOS archive
+        run: |
+          mkdir -p dist/sangria-macos-arm64
+          cp sangria README.md LICENSE dist/sangria-macos-arm64/
+          chmod +x dist/sangria-macos-arm64/sangria
+          tar -C dist -czf dist/sangria-macos-arm64.tar.gz sangria-macos-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/sangria-macos-arm64.tar.gz
+
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM (Clang)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = "$env:TEMP\blood.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VER/blood-$env:BLOOD_VER-windows-x86_64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          Remove-Item $zip -Force
+          "$dir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          blood pkg fetch --frozen
+          blood build --release sangria.main -o sangria.exe
+
+      - name: Package Windows archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\sangria-windows-x86_64 | Out-Null
+          Copy-Item sangria.exe, README.md, LICENSE -Destination dist\sangria-windows-x86_64\
+          Compress-Archive -Path dist\sangria-windows-x86_64 -DestinationPath dist\sangria-windows-x86_64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/sangria-windows-x86_64.zip
+
+  build-web:
+    name: Build Web Edition
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate and package web bundle
+        run: |
+          node --check website/app.js
+          node --check website/play/play.js
+          mkdir -p dist/sangria-web
+          cp -r website/* dist/sangria-web/
+          tar -C dist -czf dist/sangria-web.tar.gz sangria-web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: dist/sangria-web.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-macos, build-windows, build-web]
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum sangria-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/sangria-linux-x86_64.tar.gz
+            release-assets/sangria_*_amd64.deb
+            release-assets/sangria-macos-arm64.tar.gz
+            release-assets/sangria-windows-x86_64.zip
+            release-assets/sangria-web.tar.gz
+            release-assets/SHA256SUMS.txt

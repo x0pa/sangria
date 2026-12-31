@@ -1,0 +1,2091 @@
+namespace sangria
+
+@derive(Copy, Eq, Hash)
+priv enum WinId {
+    Main
+}
+
+@derive(Copy, Eq)
+priv enum Msg {
+    Noop
+    Quit
+    ToggleFullscreen
+    AnimTick
+    WindowChanged { w: f32, h: f32 }
+    ClockTick
+    DrawStock
+    ClickPile { pile: PileRef }
+    ClickCard { card_id: u8 }
+    RightClickCard { card_id: u8 }
+    CardDrag { card_id: u8, kind: ui.DragKind, dx: f32, dy: f32 }
+    Undo
+    ShowHint
+    NewDeal
+    StartAutoComplete
+    ToggleDrawMode
+    CycleTheme
+    ToggleMute
+    ClearFocus
+}
+
+@derive(Copy)
+priv struct BouncingCard {
+    x: f32
+    y: f32
+    vx: f32
+    vy: f32
+    rot: f32
+    vrot: f32
+    card: Card
+}
+
+@derive(Copy)
+priv struct TrailGhost {
+    x: f32
+    y: f32
+    rot: f32
+    alpha: f32
+    card: Card
+}
+
+priv struct State {
+    game: Game
+    theme: Theme = .Emerald
+    win_w: f32 = 1140.0
+    win_h: f32 = 780.0
+    now_ns: u64 = 0u64
+    use_live_clock: bool = false
+    last_anim_ns: u64 = 0u64
+    deal_seq: u64 = 1u64
+
+    // Game timer
+    start_ns: u64 = 0u64
+    elapsed_secs: u64 = 0u64
+
+    // Selection & hint
+    selected: Option<CardLoc> = .None
+    hint: Option<Hint> = .None
+
+    // Double-click detection
+    last_click_ns: u64 = 0u64
+    last_click_card: Option<u8> = .None
+
+    // Active drag
+    drag_card_id: Option<u8> = .None
+    drag_src: Option<PileRef> = .None
+    drag_card_ix: u64 = 0u64
+    drag_moving: bool = false
+    drag_dx: f32 = 0.0
+    drag_dy: f32 = 0.0
+    drag_tilt: f32 = 0.0
+    last_drag_ns: u64 = 0u64
+    hover_drop: Option<PileRef> = .None
+
+    // Staggered deal animation
+    deal_progress: u64 = 0u64
+    deal_last_ns: u64 = 0u64
+
+    // Card flip reveal animation
+    flip_card_id: Option<u8> = .None
+    flip_t: f32 = 1.0
+    flip_start_ns: u64 = 0u64
+
+    // Invalid move shake animation
+    shake_card_id: Option<u8> = .None
+    shake_t: f32 = 1.0
+    shake_start_ns: u64 = 0u64
+
+    // Auto-complete cascade
+    auto_completing: bool = false
+    auto_step_ns: u64 = 0u64
+
+    // Victory waterfall & confetti
+    win_start_ns: u64 = 0u64
+    win_last_spawn_ns: u64 = 0u64
+    win_trail_acc: f32 = 0.0
+    win_spawn_ix: u64 = 0u64
+    win_trail_head: u64 = 0u64
+    win_bouncers: Vec<BouncingCard> = []
+    win_trails: Vec<TrailGhost> = []
+
+    // Audio state & pure event queue (flushed off-thread in main)
+    muted: bool = false
+    pending_sfx: Vec<SfxKind> = []
+}
+
+priv const DOUBLE_CLICK_NS: u64 = 380_000_000u64
+priv const DEAL_STEP_NS: u64 = 10_000_000u64
+priv const FLIP_DUR_NS: u64 = 120_000_000u64
+priv const SHAKE_DUR_NS: u64 = 150_000_000u64
+priv const AUTO_STEP_NS: u64 = 28_000_000u64
+priv const WIN_SPAWN_NS: u64 = 85_000_000u64
+priv const MAX_WIN_TRAILS: u64 = 28u64
+priv const MAX_WIN_BOUNCERS: u64 = 10u64
+priv const DRAG_THRESHOLD_SQ: f32 = 25.0
+priv const CARD_SPRING: motion.Spring = motion.Spring { duration: 0.14, bounce: 0.04 }
+
+priv fn make_state(seed: u64, now_ns: u64, draw_mode: DrawMode) -> State {
+    State {
+        game: new_game(seed, draw_mode),
+        now_ns,
+        last_anim_ns: now_ns,
+        deal_last_ns: now_ns,
+    }
+}
+
+priv fn needs_frame(s: State) -> bool {
+    s.deal_progress < 28u64 || s.flip_t < 1.0 || s.shake_t < 1.0 || s.auto_completing || s.game.won
+}
+
+priv fn deal_order(col: u64, row: u64) -> u64 {
+    if row == 0u64 {
+        col
+    } else {
+        row * 7u64 - (row * (row - 1u64)) / 2u64 + (col - row)
+    }
+}
+
+priv fn format_mm_ss(secs: u64) -> str {
+    let m = secs / 60u64
+    let s = secs % 60u64
+    let ms = if m < 10u64 { "0${m}" } else { "${m}" }
+    let ss = if s < 10u64 { "0${s}" } else { "${s}" }
+    "${ms}:${ss}"
+}
+
+priv fn clear_drag(mut s: State) {
+    s.drag_card_id = .None
+    s.drag_src = .None
+    s.drag_card_ix = 0u64
+    s.drag_moving = false
+    s.drag_dx = 0.0
+    s.drag_dy = 0.0
+    s.drag_tilt = 0.0
+    s.hover_drop = .None
+}
+
+priv fn emit_sfx(mut s: State, kind: SfxKind) {
+    if !s.muted {
+        s.pending_sfx.push(kind)
+    }
+}
+
+priv fn trigger_shake(mut s: State, card_id: u8) {
+    s.shake_card_id = .Some(card_id)
+    s.shake_t = 0.0
+    s.shake_start_ns = s.now_ns
+    emit_sfx(mut s, .Invalid)
+}
+
+priv fn sync_elapsed(mut s: State, now_ns: u64) {
+    if s.game.started && !s.game.won && s.start_ns > 0u64 && now_ns >= s.start_ns {
+        s.elapsed_secs = (now_ns - s.start_ns) / 1_000_000_000u64
+    }
+}
+
+priv fn on_game_won(mut s: State, now_ns: u64) {
+    sync_elapsed(mut s, now_ns)
+    s.auto_completing = false
+    s.selected = .None
+    s.hint = .None
+    clear_drag(mut s)
+    s.win_start_ns = now_ns
+    s.win_last_spawn_ns = 0u64
+    s.win_trail_acc = 0.0
+    s.win_spawn_ix = 0u64
+    s.win_trail_head = 0u64
+    s.win_bouncers.clear()
+    s.win_trails.clear()
+    emit_sfx(mut s, .Win)
+}
+
+priv fn do_apply_move(mut s: State, src: PileRef, card_ix: u64, dst: PileRef) -> bool {
+    let moved_rank: u8 = if pile_card(s.game, src, card_ix) is .Some(c) { c.rank } else { 1u8 }
+    let was_started = s.game.started
+    if !apply_move(mut s.game, src, card_ix, dst) {
+        return false
+    }
+    if !was_started {
+        s.start_ns = s.now_ns
+    }
+    s.deal_progress = 28u64
+    s.selected = .None
+    s.hint = .None
+    if dst is .Foundation { .. } {
+        emit_sfx(mut s, .Foundation { rank: moved_rank })
+    } else {
+        emit_sfx(mut s, .Place)
+    }
+    if s.game.last_flipped_id is .Some(fid) {
+        s.flip_card_id = .Some(fid)
+        s.flip_t = 0.0
+        s.flip_start_ns = s.now_ns
+        emit_sfx(mut s, .Flip)
+    }
+    if s.game.won {
+        on_game_won(mut s, s.now_ns)
+    }
+    true
+}
+
+priv fn do_draw_stock(mut s: State) {
+    if s.game.won || s.auto_completing {
+        return
+    }
+    s.deal_progress = 28u64
+    s.selected = .None
+    s.hint = .None
+    let had_stock = !s.game.stock.is_empty()
+    let was_started = s.game.started
+    if draw_stock(mut s.game) {
+        if !was_started {
+            s.start_ns = s.now_ns
+        }
+        if had_stock {
+            let step = (s.game.waste.len() % SFX_DEAL_VARIANTS).to_u8()
+            emit_sfx(mut s, .Deal { step })
+        } else {
+            emit_sfx(mut s, .Shuffle)
+        }
+    } else {
+        emit_sfx(mut s, .Invalid)
+    }
+}
+
+priv fn start_new_deal(mut s: State, draw_mode: DrawMode) {
+    s.deal_seq += 1u64
+    let next_seed = std.rand.splitmix_mix(s.game.seed ^ s.now_ns ^ s.deal_seq.wrapping_mul(0x9E3779B97F4A7C15u64))
+    let seed = if next_seed == 0u64 { 1u64 } else { next_seed }
+    s.game = new_game(seed, draw_mode)
+    s.start_ns = 0u64
+    s.elapsed_secs = 0u64
+    s.selected = .None
+    s.hint = .None
+    s.last_click_card = .None
+    s.last_click_ns = 0u64
+    clear_drag(mut s)
+    s.deal_progress = 0u64
+    s.deal_last_ns = s.now_ns
+    s.flip_card_id = .None
+    s.flip_t = 1.0
+    s.shake_card_id = .None
+    s.shake_t = 1.0
+    s.auto_completing = false
+    s.auto_step_ns = 0u64
+    s.win_bouncers.clear()
+    s.win_trails.clear()
+    emit_sfx(mut s, .Shuffle)
+}
+
+priv fn is_card_movable(g: Game, loc: CardLoc) -> bool {
+    let plen = pile_len(g, loc.pile)
+    if loc.index >= plen {
+        return false
+    }
+    match loc.pile {
+        .Stock => false
+        .Waste => loc.index == plen - 1u64
+        .Foundation { .. } => loc.index == plen - 1u64
+        .Tableau { .. } => {
+            if pile_card(g, loc.pile, loc.index) is .Some(c) {
+                c.face_up
+            } else {
+                false
+            }
+        }
+    }
+}
+
+priv fn handle_card_click(mut s: State, card_id: u8) {
+    if s.game.won || s.auto_completing {
+        return
+    }
+    s.deal_progress = 28u64
+    let .Some(loc) = find_card(s.game, card_id) else { return }
+
+    if loc.pile is .Stock {
+        do_draw_stock(mut s)
+        return
+    }
+
+    let .Some(card) = pile_card(s.game, loc.pile, loc.index) else { return }
+    if !card.face_up {
+        return
+    }
+
+    // Double-click detection within 380ms -> auto-move
+    if s.last_click_card == .Some(card_id) && s.now_ns >= s.last_click_ns && (s.now_ns - s.last_click_ns) <= DOUBLE_CLICK_NS {
+        s.last_click_card = .None
+        s.selected = .None
+        if is_card_movable(s.game, loc) {
+            match auto_move_for(s.game, loc.pile, loc.index) {
+                .Some(dst) => {
+                    let _ = do_apply_move(mut s, loc.pile, loc.index, dst)
+                }
+                .None => trigger_shake(mut s, card_id)
+            }
+        }
+        return
+    }
+
+    s.last_click_card = .Some(card_id)
+    s.last_click_ns = s.now_ns
+
+    if s.selected is .Some(sel) {
+        if sel.pile == loc.pile && sel.index == loc.index {
+            s.selected = .None
+            return
+        }
+        if can_move(s.game, sel.pile, sel.index, loc.pile) {
+            let _ = do_apply_move(mut s, sel.pile, sel.index, loc.pile)
+            return
+        }
+    }
+
+    if is_card_movable(s.game, loc) {
+        s.selected = .Some(loc)
+        emit_sfx(mut s, .Pickup)
+    }
+}
+
+priv fn handle_right_click(mut s: State, card_id: u8) {
+    if s.game.won || s.auto_completing {
+        return
+    }
+    s.deal_progress = 28u64
+    let .Some(loc) = find_card(s.game, card_id) else { return }
+    if !is_card_movable(s.game, loc) {
+        return
+    }
+    s.selected = .None
+    match auto_move_for(s.game, loc.pile, loc.index) {
+        .Some(dst) => {
+            let _ = do_apply_move(mut s, loc.pile, loc.index, dst)
+        }
+        .None => trigger_shake(mut s, card_id)
+    }
+}
+
+priv fn card_slot_pos(l: BoardLayout, g: Game, pile: PileRef, ix: u64) -> Pt2 {
+    match pile {
+        .Stock => {
+            let p = stock_pos(l)
+            let off = std.f32.min((ix / 6u64).to_f32() * 0.75, 4.0)
+            Pt2 { x: p.x - off, y: p.y - off }
+        }
+        .Waste => {
+            let n = g.waste.len()
+            let vis = if g.draw_mode is .DrawOne { 1u64 } else { 3u64 }
+            let start = if n > vis { n - vis } else { 0u64 }
+            let v_ix = if ix >= start { ix - start } else { 0u64 }
+            waste_pos(l, v_ix)
+        }
+        .Foundation { ix: f_ix } => {
+            let p = foundation_pos(l, f_ix)
+            let off = std.f32.min((ix / 4u64).to_f32() * 0.5, 2.5)
+            Pt2 { x: p.x - off, y: p.y - off }
+        }
+        .Tableau { ix: t_ix } => {
+            let col_u = t_ix.to_u64()
+            if col_u < g.tableau.len() {
+                tableau_card_pos(l, t_ix, ix, g.tableau[col_u].view_of())
+            } else {
+                Pt2 { x: tableau_col_x(l, t_ix), y: l.tableau_y }
+            }
+        }
+    }
+}
+
+priv fn handle_drag(mut s: State, card_id: u8, kind: ui.DragKind, dx: f32, dy: f32) {
+    match kind {
+        .Start => {
+            if s.game.won || s.auto_completing {
+                return
+            }
+            s.deal_progress = 28u64
+            let .Some(loc) = find_card(s.game, card_id) else { return }
+            if !is_card_movable(s.game, loc) {
+                return
+            }
+            s.drag_card_id = .Some(card_id)
+            s.drag_src = .Some(loc.pile)
+            s.drag_card_ix = loc.index
+            s.drag_moving = false
+            s.drag_dx = 0.0
+            s.drag_dy = 0.0
+            s.drag_tilt = 0.0
+            s.hover_drop = .None
+        }
+        .Move => {
+            if s.drag_card_id != .Some(card_id) {
+                return
+            }
+            let .Some(src) = s.drag_src else { return }
+            if !s.drag_moving {
+                if dx * dx + dy * dy < DRAG_THRESHOLD_SQ {
+                    return
+                }
+                s.drag_moving = true
+                s.selected = .None
+                emit_sfx(mut s, .Pickup)
+            }
+            let ddx = dx - s.drag_dx
+            s.drag_dx = dx
+            s.drag_dy = dy
+            s.last_drag_ns = s.now_ns
+            let raw_tilt = std.f32.clamp(ddx * 0.45, -8.0, 8.0)
+            s.drag_tilt = std.f32.clamp(s.drag_tilt * 0.55 + raw_tilt * 0.45, -8.0, 8.0)
+
+            let l = compute_layout(s.win_w, s.win_h)
+            let base = card_slot_pos(l, s.game, src, s.drag_card_ix)
+            s.hover_drop = hit_test_drop(l, s.game, base.x + dx, base.y + dy, src, s.drag_card_ix)
+        }
+        .End => {
+            if s.drag_card_id != .Some(card_id) {
+                clear_drag(mut s)
+                return
+            }
+            let was_moving = s.drag_moving
+            let src_opt = s.drag_src
+            let src_ix = s.drag_card_ix
+            clear_drag(mut s)
+            if was_moving {
+                if src_opt is .Some(src) {
+                    let l = compute_layout(s.win_w, s.win_h)
+                    let base = card_slot_pos(l, s.game, src, src_ix)
+                    if hit_test_drop(l, s.game, base.x + dx, base.y + dy, src, src_ix) is .Some(dst) {
+                        let _ = do_apply_move(mut s, src, src_ix, dst)
+                    } else if dx * dx + dy * dy >= 900.0 {
+                        emit_sfx(mut s, .Invalid)
+                    }
+                }
+            } else {
+                handle_card_click(mut s, card_id)
+            }
+        }
+        .Cancel => {
+            clear_drag(mut s)
+        }
+    }
+}
+
+priv fn push_win_trail(mut s: State, ghost: TrailGhost) {
+    if s.win_trails.len() < MAX_WIN_TRAILS {
+        s.win_trails.push(ghost)
+    } else {
+        let slot = s.win_trail_head % MAX_WIN_TRAILS
+        s.win_trails[slot] = ghost
+        s.win_trail_head = (s.win_trail_head + 1u64) % MAX_WIN_TRAILS
+    }
+}
+
+priv fn spawn_win_bouncer(mut s: State, l: BoardLayout) {
+    let idx = s.win_spawn_ix % 52u64
+    s.win_spawn_ix += 1u64
+    let f_ix = (idx % 4u64).to_u8()
+    let step_down = (idx / 4u64) % 13u64
+    let target_rank = (13u64 - step_down).to_u8()
+    let f_pile = s.game.foundations[f_ix.to_u64()]
+    let card = if (target_rank.to_u64() - 1u64) < f_pile.len() {
+        f_pile[target_rank.to_u64() - 1u64]
+    } else {
+        let suit = Suit.from_index(f_ix.to_u64())
+        Card {
+            id: (suit.index() * 13u64 + (target_rank.to_u64() - 1u64)).to_u8(),
+            suit,
+            rank: target_rank,
+            face_up: true,
+        }
+    }
+
+    let p = foundation_pos(l, f_ix)
+    let dir: f32 = if (idx % 2u64) == 0u64 { -1.0 } else { 1.0 }
+    let mag: f32 = 155.0 + ((idx * 37u64) % 7u64).to_f32() * 28.0
+    let vx = dir * mag
+    let vy = -130.0 - ((idx * 19u64) % 5u64).to_f32() * 36.0
+
+    if s.win_bouncers.len() >= MAX_WIN_BOUNCERS {
+        let keep_n = s.win_bouncers.len() - 1u64
+        for bi in 0u64..keep_n {
+            s.win_bouncers[bi] = s.win_bouncers[bi + 1u64]
+        }
+        s.win_bouncers.truncate(keep_n)
+    }
+    s.win_bouncers.push(BouncingCard {
+        x: p.x,
+        y: p.y,
+        vx,
+        vy,
+        rot: 0.0,
+        vrot: dir * (16.0 + (idx % 4u64).to_f32() * 7.0),
+        card,
+    })
+}
+
+priv fn step_win_waterfall(mut s: State, now_ns: u64, dt: f32) {
+    let l = compute_layout(s.win_w, s.win_h)
+    if s.win_last_spawn_ns == 0u64 || now_ns >= s.win_last_spawn_ns + WIN_SPAWN_NS {
+        s.win_last_spawn_ns = now_ns
+        spawn_win_bouncer(mut s, l)
+    }
+
+    s.win_trail_acc += dt
+    let emit_trail = s.win_trail_acc >= 0.030
+    if emit_trail {
+        s.win_trail_acc = 0.0
+    }
+
+    let floor_y = std.f32.max(l.board_h - l.card_h - 28.0, l.top_row_y + 40.0)
+    let kept: Vec<BouncingCard> = []
+    for i in 0u64..s.win_bouncers.len() {
+        let b = s.win_bouncers[i]
+        if emit_trail {
+            push_win_trail(mut s, TrailGhost {
+                x: b.x,
+                y: b.y,
+                rot: b.rot,
+                alpha: 0.50,
+                card: b.card,
+            })
+        }
+        let vy = b.vy + 1350.0 * dt
+        let x = b.x + b.vx * dt
+        let y = b.y + vy * dt
+        let rot = b.rot + b.vrot * dt
+        let final_y = y
+        let final_vy = vy
+        if y >= floor_y && vy > 0.0 {
+            final_y = floor_y
+            final_vy = -vy * 0.78
+        }
+        if x > -l.card_w - 40.0 && x < l.board_w + 40.0 {
+            kept.push(BouncingCard {
+                x,
+                y: final_y,
+                vx: b.vx,
+                vy: final_vy,
+                rot,
+                vrot: b.vrot,
+                card: b.card,
+            })
+        }
+    }
+    s.win_bouncers = kept
+
+    for i in 0u64..s.win_trails.len() {
+        let g = s.win_trails[i]
+        if g.alpha > 0.0 {
+            s.win_trails[i] = TrailGhost { alpha: std.f32.max(g.alpha - dt * 0.72, 0.0), ..g }
+        }
+    }
+}
+
+priv fn step_animations(mut s: State, now_ns: u64) -> bool {
+    let dirty = false
+    let dt_ns = if s.last_anim_ns > 0u64 && now_ns >= s.last_anim_ns {
+        now_ns - s.last_anim_ns
+    } else {
+        16_000_000u64
+    }
+    let dt = std.f32.clamp(dt_ns.to_f32() / 1_000_000_000.0, 0.001, 0.035)
+    s.last_anim_ns = now_ns
+
+    if s.drag_moving && std.f32.abs(s.drag_tilt) > 0.05 && now_ns >= s.last_drag_ns + 24_000_000u64 {
+        s.drag_tilt *= std.f32.max(1.0 - dt * 12.0, 0.0)
+        if std.f32.abs(s.drag_tilt) <= 0.15 {
+            s.drag_tilt = 0.0
+        }
+        s.last_drag_ns = now_ns
+        dirty = true
+    }
+
+    if s.deal_progress < 28u64 {
+        if s.deal_last_ns == 0u64 {
+            s.deal_last_ns = now_ns
+        }
+        let advanced: u64 = 0u64
+        while s.deal_progress < 28u64 && now_ns >= s.deal_last_ns + DEAL_STEP_NS && advanced < 2u64 {
+            let step_ix = s.deal_progress
+            s.deal_progress += 1u64
+            s.deal_last_ns += DEAL_STEP_NS
+            advanced += 1u64
+            if (step_ix % 2u64) == 0u64 {
+                emit_sfx(mut s, .Deal { step: step_ix.to_u8() })
+            }
+            dirty = true
+        }
+        if s.deal_progress < 28u64 && now_ns >= s.deal_last_ns + DEAL_STEP_NS * 3u64 {
+            s.deal_last_ns = now_ns
+        }
+    }
+
+    if s.flip_t < 1.0 {
+        let elapsed = if now_ns >= s.flip_start_ns { now_ns - s.flip_start_ns } else { 0u64 }
+        s.flip_t = std.f32.clamp(elapsed.to_f32() / FLIP_DUR_NS.to_f32(), 0.0, 1.0)
+        if s.flip_t >= 1.0 {
+            s.flip_card_id = .None
+        }
+        dirty = true
+    }
+
+    if s.shake_t < 1.0 {
+        let elapsed = if now_ns >= s.shake_start_ns { now_ns - s.shake_start_ns } else { 0u64 }
+        s.shake_t = std.f32.clamp(elapsed.to_f32() / SHAKE_DUR_NS.to_f32(), 0.0, 1.0)
+        if s.shake_t >= 1.0 {
+            s.shake_card_id = .None
+        }
+        dirty = true
+    }
+
+    if s.auto_completing && !s.game.won {
+        if s.auto_step_ns == 0u64 || now_ns >= s.auto_step_ns + AUTO_STEP_NS {
+            s.auto_step_ns = now_ns
+            if step_auto_complete(mut s.game) is .Some(moved_id) {
+                let rank: u8 = if find_card(s.game, moved_id) is .Some(loc) {
+                    if pile_card(s.game, loc.pile, loc.index) is .Some(c) { c.rank } else { 1u8 }
+                } else {
+                    1u8
+                }
+                emit_sfx(mut s, .Foundation { rank })
+                dirty = true
+                if s.game.won {
+                    on_game_won(mut s, now_ns)
+                }
+            } else {
+                s.auto_completing = false
+            }
+        }
+    }
+
+    if s.game.won {
+        step_win_waterfall(mut s, now_ns, dt)
+        dirty = true
+    }
+
+    dirty
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.use_live_clock {
+        s.now_ns = std.perf.now_ns()
+    }
+    match msg {
+        .Noop => {}
+        .Quit => {
+            cmds.quit()
+        }
+        .ToggleFullscreen => {
+            cmds.fullscreen()
+        }
+        .AnimTick => {
+            let _ = step_animations(mut s, s.now_ns)
+        }
+        .WindowChanged { w, h } => {
+            if w > 0.0 && h > 0.0 {
+                s.win_w = w
+                s.win_h = h
+            }
+        }
+        .ClockTick => {
+            sync_elapsed(mut s, s.now_ns)
+        }
+        .DrawStock => {
+            do_draw_stock(mut s)
+        }
+        .ClickPile { pile } => {
+            if s.game.won || s.auto_completing {
+                return
+            }
+            if pile is .Stock {
+                do_draw_stock(mut s)
+                return
+            }
+            if s.selected is .Some(sel) {
+                if can_move(s.game, sel.pile, sel.index, pile) {
+                    let _ = do_apply_move(mut s, sel.pile, sel.index, pile)
+                } else {
+                    s.selected = .None
+                    emit_sfx(mut s, .Invalid)
+                }
+            }
+        }
+        .ClickCard { card_id } => {
+            handle_card_click(mut s, card_id)
+        }
+        .RightClickCard { card_id } => {
+            handle_right_click(mut s, card_id)
+        }
+        .CardDrag { card_id, kind, dx, dy } => {
+            handle_drag(mut s, card_id, kind, dx, dy)
+        }
+        .Undo => {
+            if s.auto_completing {
+                s.auto_completing = false
+            }
+            s.deal_progress = 28u64
+            s.selected = .None
+            s.hint = .None
+            clear_drag(mut s)
+            let was_won = s.game.won
+            if undo(mut s.game) {
+                emit_sfx(mut s, .Undo)
+                if was_won {
+                    s.win_bouncers.clear()
+                    s.win_trails.clear()
+                }
+            }
+        }
+        .ShowHint => {
+            if s.game.won || s.auto_completing {
+                return
+            }
+            s.deal_progress = 28u64
+            s.selected = .None
+            s.hint = find_hint(s.game)
+            if s.hint is .Some(_) {
+                emit_sfx(mut s, .Hint)
+            } else {
+                emit_sfx(mut s, .Invalid)
+            }
+        }
+        .NewDeal => {
+            let mode = s.game.draw_mode
+            start_new_deal(mut s, mode)
+        }
+        .StartAutoComplete => {
+            if can_auto_complete(s.game) && !s.auto_completing {
+                s.deal_progress = 28u64
+                s.selected = .None
+                s.hint = .None
+                clear_drag(mut s)
+                s.auto_completing = true
+                s.auto_step_ns = 0u64
+            }
+        }
+        .ToggleDrawMode => {
+            let next_mode: DrawMode = match s.game.draw_mode {
+                .DrawOne => .DrawThree
+                .DrawThree => .DrawOne
+            }
+            start_new_deal(mut s, next_mode)
+        }
+        .CycleTheme => {
+            s.theme = next_theme(s.theme)
+        }
+        .ToggleMute => {
+            s.muted = !s.muted
+            if s.muted {
+                s.pending_sfx.clear()
+            } else {
+                emit_sfx(mut s, .Pickup)
+            }
+        }
+        .ClearFocus => {
+            s.selected = .None
+            s.hint = .None
+        }
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<WinId, Msg>) {
+    sh.window_with(.Main, "Sangria", ui.app.WindowSpec {
+        kind: ui.app.WindowKind.Standard {
+            initial_size: ui.Size { w: 1140.0, h: 780.0 },
+            min: .Some(ui.Size { w: 900.0, h: 640.0 }),
+        },
+        theme: .Dark,
+        motion: .Full,
+        capacity: 1536u64,
+    })
+    sh.on_close(.Quit)
+    sh.on_change { info => Msg.WindowChanged { w: info.w, h: info.h } }
+    sh.on_quit(.Quit)
+
+    if s.game.started && !s.game.won {
+        sh.every("clock", std.time.millis(500), .ClockTick)
+    }
+    if needs_frame(s) {
+        sh.every("anim", std.time.millis(8), .AnimTick)
+    } else if s.drag_moving && std.f32.abs(s.drag_tilt) > 0.15 {
+        sh.at("tilt", s.last_drag_ns + 28_000_000u64, .AnimTick)
+    }
+}
+
+priv fn hud_btn_style(mut v: ui.View<Msg>, pal: Palette, capsule: bool, primary: bool, dimmed: bool) -> ui.StyleId {
+    let corners: ui.CornerShape = if capsule { .Capsule } else { .Squircle }
+    let bg = if primary { pal.accent } else { pal.btn_bg }
+    let hover = if primary { pal.select_glow } else { pal.btn_hover }
+    let pressed = if primary { pal.back_gold } else { pal.btn_pressed }
+    let border = if primary { pal.back_gold } else { pal.btn_border }
+    let text_col = if primary { pal.black_ink } else { pal.hud_text }
+    let face = if primary { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }
+    v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        border_w: 1.0,
+        border: .Some(border),
+        hover_border: .Some(pal.accent),
+        color: .Some(text_col),
+        radius: 8.0,
+        corners,
+        pad: ui.Insets.xy(11.0, 6.0),
+        opacity: if dimmed { 0.44 } else { 1.0 },
+        font: ui.Font { size_pt: 12.5, face, explicit_face: true },
+        text_trim: .Cap,
+    })
+}
+
+priv fn draw_stat_badge(mut v: ui.View<Msg>, key: str, label: str, value: str, pal: Palette) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(pal.slot_bg),
+        border_w: 1.0,
+        border: .Some(pal.hud_border),
+        radius: 8.0,
+        corners: .Squircle,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.hud_muted),
+        font: ui.Font { size_pt: 9.5, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.9 },
+        text_trim: .Cap,
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.hud_text),
+        font: ui.Font { size_pt: 14.0, face: ui.FACE_BOLD, explicit_face: true, tabular_digits: true },
+        text_trim: .Cap,
+    })
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .Center, style: box_st }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        v.text("val", value, val_st)
+    }
+}
+
+priv fn draw_hud(mut v: ui.View<Msg>, s: State, pal: Palette) {
+    let hud_st = v.style(ui.Style {
+        bg: .Some(pal.hud_bg),
+        pad: ui.Insets.xy(16.0, 8.0),
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(pal.accent.with_alpha(0.16)),
+        border_w: 1.0,
+        border: .Some(pal.accent.with_alpha(0.58)),
+        radius: 8.0,
+        corners: .Squircle,
+    })
+    let badge_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD, explicit_face: true, align: .Center },
+        text_trim: .Cap,
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.hud_text),
+        font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD, explicit_face: true, letter_spacing: 1.6 },
+        text_trim: .Cap,
+    })
+    let sep_st = v.style(ui.Style { bg: .Some(pal.hud_border) })
+
+    let draw_lbl = match s.game.draw_mode {
+        .DrawOne => "Draw 1"
+        .DrawThree => "Draw 3"
+    }
+
+    v.col("hud_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 } }) { mut v =>
+        v.row("hud", ui.Box { w: .Fill, h: .Fixed { pt: 57.0 }, gap: 10.0, align: .Center, style: hud_st }) { mut v =>
+            // Left: Emblem, Title, Draw Mode toggle
+            v.row("hud_left", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.stack("emblem", ui.Box.fixed(28.0, 28.0).with_style(badge_st)) { mut v =>
+                    v.col("emblem_c", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                        v.text("spade", Suit.Spades.symbol(), badge_txt_st)
+                    }
+                }
+                v.text("title", "SANGRIA", title_st)
+                v.button_styled("btn_draw_mode", draw_lbl, hud_btn_style(mut v, pal, true, false, false), .ToggleDrawMode)
+            }
+
+            v.space()
+
+            // Center: Score, Moves, Time
+            v.row("hud_stats", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                draw_stat_badge(mut v, "stat_score", "SCORE", "${s.game.score}", pal)
+                draw_stat_badge(mut v, "stat_moves", "MOVES", "${s.game.moves}", pal)
+                draw_stat_badge(mut v, "stat_time", "TIME", format_mm_ss(s.elapsed_secs), pal)
+            }
+
+            v.space()
+
+            // Right: Auto-Finish, Hint, Undo, New Deal, Theme, Window Controls
+            v.row("hud_right", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if can_auto_complete(s.game) && !s.auto_completing {
+                    v.button_styled("btn_auto", "Auto-Finish", hud_btn_style(mut v, pal, false, true, false), .StartAutoComplete)
+                }
+                v.button_styled("btn_hint", "Hint", hud_btn_style(mut v, pal, false, false, false), .ShowHint)
+                v.button_styled("btn_undo", "Undo", hud_btn_style(mut v, pal, false, false, !can_undo(s.game)), .Undo)
+                v.button_styled("btn_new", "New Deal", hud_btn_style(mut v, pal, false, false, false), .NewDeal)
+                v.button_styled("btn_theme", theme_name(s.theme), hud_btn_style(mut v, pal, true, false, false), .CycleTheme)
+                v.button_styled("btn_mute", if s.muted { "Muted" } else { "Sound" }, hud_btn_style(mut v, pal, true, false, s.muted), .ToggleMute)
+                v.rect("hud_win_div", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 }, style: sep_st })
+                let win_btn_st = v.style(ui.Style {
+                    bg: .Some(pal.btn_bg),
+                    hover_bg: .Some(pal.btn_hover),
+                    pressed_bg: .Some(pal.btn_pressed),
+                    border_w: 1.0,
+                    border: .Some(pal.btn_border),
+                    hover_border: .Some(pal.accent),
+                    color: .Some(pal.hud_text),
+                    radius: 8.0,
+                    corners: .Squircle,
+                    pad: ui.Insets.xy(9.0, 5.0),
+                    font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true },
+                    text_trim: .Cap,
+                })
+                let close_btn_st = v.style(ui.Style {
+                    bg: .Some(pal.btn_bg),
+                    hover_bg: .Some(ui.Color.from_rgb(0xC61D39u32, 0.88)),
+                    pressed_bg: .Some(ui.Color.from_rgb(0x9E162Du32, 0.96)),
+                    border_w: 1.0,
+                    border: .Some(pal.btn_border),
+                    hover_border: .Some(ui.Color.from_rgb(0xE84B63u32, 0.95)),
+                    color: .Some(pal.hud_text),
+                    radius: 8.0,
+                    corners: .Squircle,
+                    pad: ui.Insets.xy(9.0, 5.0),
+                    font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD, explicit_face: true },
+                    text_trim: .Cap,
+                })
+                v.button_styled("btn_full", "⛶", win_btn_st, .ToggleFullscreen)
+                v.button_styled("btn_close", "✕", close_btn_st, .Quit)
+            }
+        }
+        v.rect("hud_sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st })
+    }
+}
+
+priv fn is_pile_drop_target(s: State, pile: PileRef) -> bool {
+    s.hover_drop == .Some(pile)
+}
+
+priv fn is_pile_hint_dst(s: State, pile: PileRef) -> bool {
+    if s.hint is .Some(h) {
+        h.dst == pile
+    } else {
+        false
+    }
+}
+
+priv fn draw_empty_wells(mut v: ui.View<Msg>, s: State, l: BoardLayout, pal: Palette, pass_st: ui.StyleId) {
+    let rad = std.f32.clamp(l.card_w * 0.085, 6.0, 10.0)
+
+    // Stock well
+    let sp = stock_pos(l)
+    let stock_well_st = v.style(ui.Style {
+        bg: .Some(pal.slot_bg),
+        border_w: 1.4,
+        border: .Some(pal.slot_border),
+        radius: rad,
+        corners: .Squircle,
+    })
+    v.col("well_stock_wrap", ui.Box {
+        w: .Hug, h: .Hug,
+        pad: ui.Insets { left: sp.x, top: sp.y, right: 0.0, bottom: 0.0 },
+        style: pass_st,
+    }) { mut v =>
+        v.stack("well_stock", ui.Box.fixed(l.card_w, l.card_h).with_style(stock_well_st)) { mut v =>
+            v.on_click(.DrawStock)
+            if pile_len(s.game, .Stock) == 0u64 {
+                v.canvas_static_styled("stock_reload", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                    paint_stock_reload(mut c, l.card_w, l.card_h, pal.slot_text)
+                }
+            }
+            if s.hint is .Some(h) && h.src is .Stock {
+                v.canvas_styled("hint_stock", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c, _t =>
+                    paint_hint_ring(mut c, l.card_w, l.card_h, pal.hint_glow)
+                }
+            }
+        }
+        let cnt_st = v.style(ui.Style {
+            color: .Some(pal.hud_muted),
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, explicit_face: true, align: .Center, tabular_digits: true },
+            blocks_input: false,
+        })
+        v.col("stock_cnt_row", ui.Box { w: .Fixed { pt: l.card_w }, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, align: .Center, style: pass_st }) { mut v =>
+            v.text("stock_cnt", "${s.game.stock.len()}", cnt_st)
+        }
+    }
+
+    // Waste well
+    let wp = waste_pos(l, 0u64)
+    let waste_well_st = v.style(ui.Style {
+        bg: .Some(pal.slot_bg.with_alpha(0.45)),
+        border_w: 1.0,
+        border: .Some(pal.slot_border.with_alpha(0.50)),
+        radius: rad,
+        corners: .Squircle,
+        blocks_input: false,
+    })
+    v.col("well_waste_wrap", ui.Box {
+        w: .Hug, h: .Hug,
+        pad: ui.Insets { left: wp.x, top: wp.y, right: 0.0, bottom: 0.0 },
+        style: pass_st,
+    }) { mut v =>
+        v.stack("well_waste", ui.Box.fixed(l.card_w, l.card_h).with_style(waste_well_st)) { mut v =>
+            if is_pile_hint_dst(s, .Waste) {
+                v.canvas_styled("hint_waste", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c, _t =>
+                    paint_hint_ring(mut c, l.card_w, l.card_h, pal.hint_glow)
+                }
+            }
+        }
+    }
+
+    // 4 Foundation wells
+    for f in 0u64..4u64 {
+        let f_ix = f.to_u8()
+        let pile = PileRef.Foundation { ix: f_ix }
+        let fp = foundation_pos(l, f_ix)
+        let is_drop = is_pile_drop_target(s, pile)
+        let f_st = v.style(ui.Style {
+            bg: .Some(if is_drop { pal.drop_glow.with_alpha(0.14) } else { pal.slot_bg }),
+            border_w: if is_drop { 2.6 } else { 1.4 },
+            border: .Some(if is_drop { pal.drop_glow } else { pal.slot_border }),
+            radius: rad,
+            corners: .Squircle,
+        })
+        v.col_at("well_f_wrap", f, ui.Box {
+            w: .Hug, h: .Hug,
+            pad: ui.Insets { left: fp.x, top: fp.y, right: 0.0, bottom: 0.0 },
+            style: pass_st,
+        }) { mut v =>
+            v.stack_at("well_f", f, ui.Box.fixed(l.card_w, l.card_h).with_style(f_st)) { mut v =>
+                v.on_click(Msg.ClickPile { pile })
+                v.canvas_static_styled("f_wm", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                    paint_foundation_watermark(mut c, l.card_w, l.card_h, f_ix, pal.slot_text)
+                }
+                if is_pile_hint_dst(s, pile) && pile_len(s.game, pile) == 0u64 {
+                    v.canvas_styled("hint_f", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c, _t =>
+                        paint_hint_ring(mut c, l.card_w, l.card_h, pal.hint_glow)
+                    }
+                }
+            }
+        }
+    }
+
+    // 7 Tableau wells
+    let k_st = v.style(ui.Style {
+        color: .Some(pal.slot_text.with_alpha(0.45)),
+        font: ui.Font { size_pt: std.f32.clamp(l.card_w * 0.24, 20.0, 32.0), face: ui.FACE_BOLD, explicit_face: true, align: .Center },
+        text_trim: .Cap,
+        blocks_input: false,
+    })
+    for t in 0u64..7u64 {
+        let t_ix = t.to_u8()
+        let pile = PileRef.Tableau { ix: t_ix }
+        let tx = tableau_col_x(l, t_ix)
+        let is_drop = is_pile_drop_target(s, pile)
+        let t_st = v.style(ui.Style {
+            bg: .Some(if is_drop { pal.drop_glow.with_alpha(0.14) } else { pal.slot_bg.with_alpha(0.60) }),
+            border_w: if is_drop { 2.6 } else { 1.2 },
+            border: .Some(if is_drop { pal.drop_glow } else { pal.slot_border.with_alpha(0.75) }),
+            radius: rad,
+            corners: .Squircle,
+        })
+        v.col_at("well_t_wrap", t, ui.Box {
+            w: .Hug, h: .Hug,
+            pad: ui.Insets { left: tx, top: l.tableau_y, right: 0.0, bottom: 0.0 },
+            style: pass_st,
+        }) { mut v =>
+            v.stack_at("well_t", t, ui.Box.fixed(l.card_w, l.card_h).with_style(t_st)) { mut v =>
+                v.on_click(Msg.ClickPile { pile })
+                v.col("t_wm_center", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: pass_st }) { mut v =>
+                    v.text("k_wm", "K", k_st)
+                }
+                if is_pile_hint_dst(s, pile) && pile_len(s.game, pile) == 0u64 {
+                    v.canvas_styled("hint_t", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c, _t =>
+                        paint_hint_ring(mut c, l.card_w, l.card_h, pal.hint_glow)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_card_corners(mut v: ui.View<Msg>, card: Card, l: BoardLayout, ink: ui.Color, pass_st: ui.StyleId) {
+    let rank_pt = std.f32.clamp(l.card_w * 0.145, 12.0, 17.0)
+    let suit_pt = std.f32.clamp(l.card_w * 0.135, 11.0, 16.0)
+    let r_st = v.style(ui.Style {
+        color: .Some(ink),
+        font: ui.Font { size_pt: rank_pt, face: ui.FACE_BOLD, explicit_face: true },
+        text_trim: .Cap,
+        blocks_input: false,
+    })
+    let s_st = v.style(ui.Style {
+        color: .Some(ink),
+        font: ui.Font { size_pt: suit_pt, face: ui.FACE_REGULAR, explicit_face: true },
+        text_trim: .Cap,
+        blocks_input: false,
+    })
+
+    let rank_str = card.rank_label()
+    let suit_str = card.suit.symbol()
+
+    v.col("corners", ui.Box { w: .Fill, h: .Fill, style: pass_st }) { mut v =>
+        v.row("tl", ui.Box {
+            w: .Fill, h: .Hug,
+            gap: 2.0,
+            align: .Center,
+            pad: ui.Insets { left: 6.0, top: 4.0, right: 4.0, bottom: 0.0 },
+            style: pass_st,
+        }) { mut v =>
+            v.text("tl_r", rank_str, r_st)
+            v.text("tl_s", suit_str, s_st)
+        }
+        v.space()
+        v.row("br", ui.Box {
+            w: .Fill, h: .Hug,
+            gap: 2.0,
+            align: .Center,
+            justify: .End,
+            pad: ui.Insets { left: 4.0, top: 0.0, right: 6.0, bottom: 4.0 },
+            style: pass_st,
+        }) { mut v =>
+            v.text("br_r", rank_str, r_st)
+            v.text("br_s", suit_str, s_st)
+        }
+    }
+}
+
+priv fn draw_card_node(
+    mut v: ui.View<Msg>,
+    s: State,
+    l: BoardLayout,
+    pal: Palette,
+    pass_st: ui.StyleId,
+    card: Card,
+    loc: CardLoc,
+    x: f32,
+    y: f32,
+    show_face: bool,
+    is_dragged: bool,
+    covered_under: bool = false,
+) {
+    let rad = std.f32.clamp(l.card_w * 0.085, 6.0, 10.0)
+    let is_selected = if s.selected is .Some(sel) {
+        if loc.pile is .Tableau { .. } && sel.pile == loc.pile {
+            loc.index >= sel.index
+        } else {
+            sel.pile == loc.pile && sel.index == loc.index
+        }
+    } else {
+        false
+    }
+
+    let plen = pile_len(s.game, loc.pile)
+    let is_top = plen > 0u64 && loc.index == plen - 1u64
+    let is_drop_dst = is_top && is_pile_drop_target(s, loc.pile)
+
+    let is_hint_src = if s.hint is .Some(h) {
+        if loc.pile is .Tableau { .. } && h.src == loc.pile {
+            loc.index >= h.card_ix
+        } else {
+            h.src == loc.pile && h.card_ix == loc.index
+        }
+    } else {
+        false
+    }
+    let is_hint_dst = is_top && is_pile_hint_dst(s, loc.pile)
+
+    let is_flipping = s.flip_card_id == .Some(card.id) && s.flip_t < 1.0
+    let flip_scale: f32 = if is_flipping {
+        let t = s.flip_t
+        if t < 0.45 {
+            std.f32.lerp(0.90, 1.05, std.f32.smoothstep(0.0, 0.45, t))
+        } else {
+            std.f32.lerp(1.05, 1.00, std.f32.smoothstep(0.45, 1.0, t))
+        }
+    } else {
+        1.0
+    }
+
+    let is_shaking = s.shake_card_id == .Some(card.id) && s.shake_t < 1.0
+    let shake_dx: f32 = if is_shaking {
+        let t = s.shake_t
+        8.0 * std.f32.exp(-4.0 * t) * std.f32.sin(t * 28.0)
+    } else {
+        0.0
+    }
+
+    let border_w: f32 = if is_drop_dst {
+        2.8
+    } else if is_selected {
+        2.6
+    } else if is_flipping {
+        2.2
+    } else if show_face {
+        1.0
+    } else {
+        2.4
+    }
+
+    let border_col = if is_drop_dst {
+        pal.drop_glow
+    } else if is_selected {
+        pal.select_glow
+    } else if is_flipping {
+        pal.back_gold.with_alpha((1.0 - s.flip_t) * 0.90)
+    } else if show_face {
+        pal.card_border
+    } else {
+        pal.back_border
+    }
+
+    let transition: ui.Transition = if is_dragged || is_shaking || is_flipping {
+        .Snap
+    } else {
+        .Curve(CARD_SPRING)
+    }
+
+    let card_st = if show_face {
+        let sh_blur: f32 = if covered_under { 0.0 } else if is_dragged { 16.0 } else if is_selected { 10.0 } else { 4.0 }
+        let sh_dy: f32 = if covered_under { 0.0 } else if is_dragged { 10.0 } else if is_selected { 5.0 } else { 2.0 }
+        let sh_a: f32 = if covered_under { 0.0 } else if is_dragged { 0.42 } else if is_selected { 0.34 } else { 0.22 }
+        v.style(ui.Style {
+            bg: .Some(pal.card_top),
+            gradient: if covered_under { .None } else { .Some(ui.Gradient { from: pal.card_top, to: pal.card_bot, vertical: true }) },
+            border_w,
+            border: .Some(border_col),
+            radius: rad,
+            corners: .Rounded,
+            shadow_blur: sh_blur,
+            shadow_dy: sh_dy,
+            shadow_alpha: sh_a,
+            scale: if is_dragged { 1.04 } else { flip_scale },
+            rotation: if is_dragged { s.drag_tilt } else { 0.0 },
+            animate: true,
+            transition,
+        })
+    } else {
+        let sh_blur: f32 = if covered_under || (!is_top && loc.pile is .Tableau { .. }) { 0.0 } else { 3.5 }
+        let sh_dy: f32 = if sh_blur > 0.0 { 1.8 } else { 0.0 }
+        let sh_a: f32 = if sh_blur > 0.0 { 0.20 } else { 0.0 }
+        v.style(ui.Style {
+            bg: .Some(pal.back_top),
+            gradient: if covered_under { .None } else { .Some(ui.Gradient { from: pal.back_top, to: pal.back_bot, vertical: true }) },
+            border_w,
+            border: .Some(border_col),
+            radius: rad,
+            corners: .Rounded,
+            shadow_blur: sh_blur,
+            shadow_dy: sh_dy,
+            shadow_alpha: sh_a,
+            animate: true,
+            transition,
+        })
+    }
+
+    let id_u64 = card.id.to_u64()
+    v.col_at("wrap", id_u64, ui.Box {
+        w: .Hug,
+        h: .Hug,
+        pad: ui.Insets { left: x + shake_dx, top: y, right: 0.0, bottom: 0.0 },
+        style: pass_st,
+    }) { mut v =>
+        v.stack_at("card", id_u64, ui.Box.fixed(l.card_w, l.card_h).with_style(card_st)) { mut v =>
+            if loc.pile is .Stock {
+                if is_top {
+                    v.on_click(.DrawStock)
+                }
+            } else if show_face && !covered_under {
+                if is_card_movable(s.game, loc) {
+                    v.on_click(Msg.ClickCard { card_id: card.id })
+                    v.on_right_click(Msg.RightClickCard { card_id: card.id })
+                    v.on_drag { ev =>
+                        .Some(Msg.CardDrag { card_id: card.id, kind: ev.kind, dx: ev.dx, dy: ev.dy })
+                    }
+                } else {
+                    v.on_click(Msg.ClickCard { card_id: card.id })
+                }
+            }
+
+            if !covered_under {
+                if show_face {
+                    let ink = if card.is_red() { pal.red_ink } else { pal.black_ink }
+                    v.canvas_static_styled("face", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                        paint_card_face(mut c, l.card_w, l.card_h, card, ink, pal.back_gold)
+                    }
+                    draw_card_corners(mut v, card, l, ink, pass_st)
+                    if is_hint_src || is_hint_dst {
+                        v.canvas_styled("hint_ring", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c, _t =>
+                            paint_hint_ring(mut c, l.card_w, l.card_h, pal.hint_glow)
+                        }
+                    }
+                } else {
+                    v.canvas_static_styled("back", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                        paint_card_back(mut c, l.card_w, l.card_h, pal.back_gold, pal.back_accent)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn is_in_drag_stack(s: State, loc: CardLoc) -> bool {
+    if !s.drag_moving {
+        return false
+    }
+    let .Some(src) = s.drag_src else { return false }
+    if loc.pile != src {
+        return false
+    }
+    if src is .Tableau { .. } {
+        loc.index >= s.drag_card_ix
+    } else {
+        loc.index == s.drag_card_ix
+    }
+}
+
+priv fn draw_all_cards(mut v: ui.View<Msg>, s: State, l: BoardLayout, pal: Palette, pass_st: ui.StyleId) {
+    // 1. Stock cards (render top 3 only; buried stock cards use a fast shell)
+    let stock_n = s.game.stock.len()
+    let stock_start = if stock_n > 3u64 { stock_n - 3u64 } else { 0u64 }
+    for i in stock_start..stock_n {
+        let c = s.game.stock[i]
+        let loc = CardLoc { pile: .Stock, index: i }
+        let p = card_slot_pos(l, s.game, .Stock, i)
+        let covered = i + 1u64 < stock_n
+        draw_card_node(mut v, s, l, pal, pass_st, c, loc, p.x, p.y, false, false, covered)
+    }
+
+    // 2. Waste cards (render top 4 only: 1 tucked + up to 3 fanned, excluding dragged card)
+    let waste_n = s.game.waste.len()
+    let waste_start = if waste_n > 4u64 { waste_n - 4u64 } else { 0u64 }
+    for i in waste_start..waste_n {
+        let c = s.game.waste[i]
+        let loc = CardLoc { pile: .Waste, index: i }
+        if !is_in_drag_stack(s, loc) {
+            let p = card_slot_pos(l, s.game, .Waste, i)
+            draw_card_node(mut v, s, l, pal, pass_st, c, loc, p.x, p.y, c.face_up, false, false)
+        }
+    }
+
+    // 3. Foundation cards (render top 2 per pile only, excluding dragged top card)
+    for f in 0u64..4u64 {
+        let pile = s.game.foundations[f]
+        let pref = PileRef.Foundation { ix: f.to_u8() }
+        let fn_len = pile.len()
+        let f_start = if fn_len > 2u64 { fn_len - 2u64 } else { 0u64 }
+        let top_dragged = fn_len > 0u64 && is_in_drag_stack(s, CardLoc { pile: pref, index: fn_len - 1u64 })
+        for i in f_start..fn_len {
+            let c = pile[i]
+            let loc = CardLoc { pile: pref, index: i }
+            if !is_in_drag_stack(s, loc) {
+                let p = card_slot_pos(l, s.game, pref, i)
+                let covered = (i + 1u64 < fn_len) && !top_dragged
+                draw_card_node(mut v, s, l, pal, pass_st, c, loc, p.x, p.y, c.face_up, false, covered)
+            }
+        }
+    }
+
+    // 4. Tableau cards
+    if s.deal_progress < 28u64 {
+        let sp = stock_pos(l)
+        // Stage only the next 2 undealt cards at stock so each launches smoothly with FLIP without 28x stack overdraw
+        let stage_end = std.num.min(s.deal_progress + 2u64, 28u64)
+        for col in 0u64..7u64 {
+            let pile = s.game.tableau[col]
+            let pref = PileRef.Tableau { ix: col.to_u8() }
+            for row in 0u64..pile.len() {
+                let ord = deal_order(col, row)
+                if ord >= s.deal_progress && ord < stage_end {
+                    let c = pile[row]
+                    let loc = CardLoc { pile: pref, index: row }
+                    draw_card_node(mut v, s, l, pal, pass_st, c, loc, sp.x, sp.y, false, false)
+                }
+            }
+        }
+        // Dealt tableau cards launch in deal order so newly dealt cards fly over earlier ones
+        for ord in 0u64..s.deal_progress {
+            for col in 0u64..7u64 {
+                let pile = s.game.tableau[col]
+                let pref = PileRef.Tableau { ix: col.to_u8() }
+                for row in 0u64..pile.len() {
+                    if deal_order(col, row) == ord {
+                        let c = pile[row]
+                        let loc = CardLoc { pile: pref, index: row }
+                        let p = card_slot_pos(l, s.game, pref, row)
+                        draw_card_node(mut v, s, l, pal, pass_st, c, loc, p.x, p.y, c.face_up, false)
+                    }
+                }
+            }
+        }
+    } else {
+        for col in 0u64..7u64 {
+            let pile = s.game.tableau[col]
+            let pref = PileRef.Tableau { ix: col.to_u8() }
+            for row in 0u64..pile.len() {
+                let c = pile[row]
+                let loc = CardLoc { pile: pref, index: row }
+                if !is_in_drag_stack(s, loc) {
+                    let p = card_slot_pos(l, s.game, pref, row)
+                    draw_card_node(mut v, s, l, pal, pass_st, c, loc, p.x, p.y, c.face_up, false)
+                }
+            }
+        }
+    }
+
+    // 5. Actively dragged stack rendered LAST for highest Z-order
+    if s.drag_moving {
+        if s.drag_src is .Some(src) {
+            let plen = pile_len(s.game, src)
+            for ix in s.drag_card_ix..plen {
+                if pile_card(s.game, src, ix) is .Some(c) {
+                    let loc = CardLoc { pile: src, index: ix }
+                    let base = card_slot_pos(l, s.game, src, ix)
+                    draw_card_node(mut v, s, l, pal, pass_st, c, loc, base.x + s.drag_dx, base.y + s.drag_dy, true, true)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_victory_fx(mut v: ui.View<Msg>, s: State, l: BoardLayout, pal: Palette, pass_st: ui.StyleId) {
+    let rad = std.f32.clamp(l.card_w * 0.085, 6.0, 10.0)
+
+    // Trail ghosts (lightweight silhouette + center suit pip for silky 60+ FPS cascade)
+    for i in 0u64..s.win_trails.len() {
+        let g = s.win_trails[i]
+        if g.alpha > 0.03 {
+            let ghost_st = v.style(ui.Style {
+                bg: .Some(pal.card_top),
+                border_w: 1.0,
+                border: .Some(pal.card_border),
+                radius: rad,
+                corners: .Rounded,
+                opacity: g.alpha,
+                rotation: g.rot,
+                blocks_input: false,
+            })
+            v.col_at("win_ghost_wrap", i, ui.Box {
+                w: .Hug, h: .Hug,
+                pad: ui.Insets { left: g.x, top: g.y, right: 0.0, bottom: 0.0 },
+                style: pass_st,
+            }) { mut v =>
+                v.stack_at("win_ghost", i, ui.Box.fixed(l.card_w, l.card_h).with_style(ghost_st)) { mut v =>
+                    let ink = if g.card.is_red() { pal.red_ink } else { pal.black_ink }
+                    v.canvas_static_styled("g_face", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                        let pip_r = std.f32.min(l.card_w, l.card_h) * 0.20
+                        paint_suit_pip(mut c, l.card_w * 0.5, l.card_h * 0.5, pip_r, g.card.suit, ink, false)
+                    }
+                }
+            }
+        }
+    }
+
+    // Active bouncing cards
+    for i in 0u64..s.win_bouncers.len() {
+        let b = s.win_bouncers[i]
+        let b_st = v.style(ui.Style {
+            bg: .Some(pal.card_top),
+            gradient: .Some(ui.Gradient { from: pal.card_top, to: pal.card_bot, vertical: true }),
+            border_w: 1.0,
+            border: .Some(pal.card_border),
+            radius: rad,
+            corners: .Rounded,
+            shadow_blur: 8.0,
+            shadow_dy: 5.0,
+            shadow_alpha: 0.30,
+            rotation: b.rot,
+            blocks_input: false,
+        })
+        v.col_at("win_b_wrap", i, ui.Box {
+            w: .Hug, h: .Hug,
+            pad: ui.Insets { left: b.x, top: b.y, right: 0.0, bottom: 0.0 },
+            style: pass_st,
+        }) { mut v =>
+            v.stack_at("win_b", i, ui.Box.fixed(l.card_w, l.card_h).with_style(b_st)) { mut v =>
+                let ink = if b.card.is_red() { pal.red_ink } else { pal.black_ink }
+                v.canvas_static_styled("b_face", ui.Size { w: l.card_w, h: l.card_h }, pass_st) { mut c =>
+                    paint_card_face(mut c, l.card_w, l.card_h, b.card, ink, pal.back_gold)
+                }
+                draw_card_corners(mut v, b.card, l, ink, pass_st)
+            }
+        }
+    }
+
+    // Full-board confetti
+    v.canvas_styled("confetti", ui.Size { w: l.board_w, h: l.board_h }, pass_st) { mut c, t =>
+        paint_confetti(mut c, l.board_w, l.board_h, t.ns, pal)
+    }
+
+    // Compact, translucent celebratory Victory Card in the upper-center
+    let card_panel_st = v.style(ui.Style {
+        bg: .Some(pal.hud_bg.with_alpha(0.84)),
+        border_w: 1.5,
+        border: .Some(pal.accent.with_alpha(0.75)),
+        radius: 16.0,
+        corners: .Squircle,
+        glass: .Surface,
+        shadow_blur: 28.0,
+        shadow_dy: 12.0,
+        shadow_alpha: 0.45,
+        pad: ui.Insets.xy(28.0, 20.0),
+        blocks_input: true,
+    })
+    let suits_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD, explicit_face: true, align: .Center, letter_spacing: 6.0 },
+        text_trim: .Cap,
+    })
+    let heading_st = v.style(ui.Style {
+        color: .Some(pal.hud_text),
+        font: ui.Font { size_pt: 28.0, face: ui.FACE_BOLD, explicit_face: true, align: .Center, letter_spacing: 4.0 },
+        text_trim: .Cap,
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(pal.hud_muted),
+        font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM, explicit_face: true, align: .Center },
+        text_trim: .Cap,
+    })
+
+    v.row("victory_center", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        justify: .Center,
+        pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0 },
+        style: pass_st,
+    }) { mut v =>
+        v.col("victory_card", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, style: card_panel_st }) { mut v =>
+            v.text("v_suits", "${Suit.Spades.symbol()} ${Suit.Hearts.symbol()} ${Suit.Diamonds.symbol()} ${Suit.Clubs.symbol()}", suits_st)
+            v.text("v_title", "VICTORY", heading_st)
+            v.text("v_sub", "${foundation_count(s.game)}/52 cards cleared", sub_st)
+            v.row("v_stats", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                draw_stat_badge(mut v, "vs_score", "SCORE", "${s.game.score}", pal)
+                draw_stat_badge(mut v, "vs_moves", "MOVES", "${s.game.moves}", pal)
+                draw_stat_badge(mut v, "vs_time", "TIME", format_mm_ss(s.elapsed_secs), pal)
+            }
+            v.button_styled("btn_win_new", "New Deal", hud_btn_style(mut v, pal, false, true, false), .NewDeal)
+        }
+    }
+}
+
+priv fn draw_shortcut_bar(mut v: ui.View<Msg>, pal: Palette, pass_st: ui.StyleId) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(pal.hud_bg.with_alpha(0.62)),
+        border_w: 1.0,
+        border: .Some(pal.hud_border.with_alpha(0.35)),
+        blocks_input: false,
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(pal.hud_muted),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR, explicit_face: true, align: .Center },
+        text_trim: .Cap,
+        blocks_input: false,
+    })
+    v.col("shortcut_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, style: pass_st }) { mut v =>
+        v.row("shortcut_bar", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .Center, align: .Center, style: bar_st }) { mut v =>
+            v.text("shortcuts", "Drag or Click to Move  •  Double-Click / Right-Click: Auto-Move  •  Space: Draw  •  Ctrl+Z / U: Undo  •  H: Hint  •  N: New Deal  •  D: Draw Mode  •  T: Theme  •  M: Mute", txt_st)
+        }
+    }
+}
+
+priv fn bind_shortcuts(mut v: ui.View<Msg>, s: State) {
+    v.key(.Space, ui.Mods {}, .DrawStock)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+    v.key(.Char { ch: 'z' }, ui.Mods { ctrl: true }, .Undo)
+    v.key(.Char { ch: 'u' }, ui.Mods {}, .Undo)
+    v.key(.Char { ch: 'h' }, ui.Mods {}, .ShowHint)
+    v.key(.Char { ch: 'n' }, ui.Mods {}, .NewDeal)
+    if can_auto_complete(s.game) {
+        v.key(.Char { ch: 'a' }, ui.Mods {}, .StartAutoComplete)
+    }
+    v.key(.Char { ch: 'd' }, ui.Mods {}, .ToggleDrawMode)
+    v.key(.Char { ch: 't' }, ui.Mods {}, .CycleTheme)
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .ToggleMute)
+    v.key(.F { n: 11u8 }, ui.Mods {}, .ToggleFullscreen)
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.key(.Char { ch: 'q' }, ui.Mods { ctrl: true }, .Quit)
+    v.key(.Escape, ui.Mods {}, .ClearFocus)
+}
+
+priv fn draw(_wid: WinId, s: State, mut v: ui.View<Msg>) {
+    let l = compute_layout(s.win_w, s.win_h)
+    let pal = palette_for(s.theme)
+    let pass_st = v.style(ui.Style { blocks_input: false })
+    let felt_st = v.style(ui.Style {
+        bg: .Some(pal.felt_top),
+        gradient: .Some(ui.Gradient { from: pal.felt_top, to: pal.felt_bot, vertical: true }),
+    })
+
+    bind_shortcuts(mut v, s)
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_hud(mut v, s, pal)
+        v.stack("board", ui.Box { w: .Fill, h: .Fill, style: felt_st }) { mut v =>
+            v.canvas_static_styled("felt_backdrop", ui.Size { w: l.board_w, h: l.board_h }, pass_st) { mut c =>
+                paint_felt_backdrop(mut c, l.board_w, l.board_h, pal)
+            }
+            draw_empty_wells(mut v, s, l, pal, pass_st)
+            draw_all_cards(mut v, s, l, pal, pass_st)
+            if s.game.won {
+                draw_victory_fx(mut v, s, l, pal, pass_st)
+            }
+            draw_shortcut_bar(mut v, pal, pass_st)
+        }
+    }
+}
+
+priv fn shot_card(suit: Suit, rank: u8, face_up: bool) -> Card {
+    let id = (suit.index() * 13u64 + (rank.to_u64() - 1u64)).to_u8()
+    Card { id, suit, rank, face_up }
+}
+
+priv fn shot_empty_game(seed: u64, draw_mode: DrawMode, score: i64, moves: u64) -> Game {
+    let foundations: Vec<Vec<Card>> = []
+    for _ in 0u64..4u64 {
+        foundations.push([])
+    }
+    let tableau: Vec<Vec<Card>> = []
+    for _ in 0u64..7u64 {
+        tableau.push([])
+    }
+    Game {
+        stock: [],
+        waste: [],
+        foundations,
+        tableau,
+        draw_mode,
+        score,
+        moves,
+        recycles: 0u64,
+        seed,
+        undo_stack: [],
+        started: true,
+        won: false,
+        last_flipped_id: .None,
+    }
+}
+
+priv fn shot_push_run(mut dst: Vec<Card>, cards: Vec<Card>) {
+    for c in cards {
+        dst.push(c)
+    }
+}
+
+priv fn build_velvet_midgame_state() -> State {
+    let g = shot_empty_game(101u64, .DrawThree, 195i64, 27u64)
+    shot_push_run(mut g.foundations[0u64], [shot_card(.Spades, 1u8, true), shot_card(.Spades, 2u8, true), shot_card(.Spades, 3u8, true)])
+    shot_push_run(mut g.foundations[1u64], [shot_card(.Hearts, 1u8, true), shot_card(.Hearts, 2u8, true)])
+    shot_push_run(mut g.foundations[2u64], [shot_card(.Diamonds, 1u8, true), shot_card(.Diamonds, 2u8, true)])
+    shot_push_run(mut g.foundations[3u64], [shot_card(.Clubs, 1u8, true)])
+
+    shot_push_run(mut g.tableau[0u64], [shot_card(.Spades, 8u8, true)])
+    shot_push_run(mut g.tableau[1u64], [shot_card(.Clubs, 13u8, false), shot_card(.Hearts, 12u8, true), shot_card(.Spades, 11u8, true)])
+    shot_push_run(mut g.tableau[2u64], [shot_card(.Diamonds, 4u8, false), shot_card(.Clubs, 9u8, false), shot_card(.Spades, 13u8, true), shot_card(.Diamonds, 12u8, true), shot_card(.Clubs, 11u8, true), shot_card(.Hearts, 10u8, true)])
+    shot_push_run(mut g.tableau[3u64], [shot_card(.Hearts, 3u8, false), shot_card(.Spades, 7u8, false), shot_card(.Spades, 9u8, true), shot_card(.Hearts, 8u8, true), shot_card(.Clubs, 7u8, true)])
+    shot_push_run(mut g.tableau[4u64], [shot_card(.Diamonds, 5u8, false), shot_card(.Diamonds, 10u8, false), shot_card(.Hearts, 11u8, false), shot_card(.Diamonds, 6u8, true), shot_card(.Spades, 5u8, true)])
+    shot_push_run(mut g.tableau[5u64], [shot_card(.Clubs, 2u8, false), shot_card(.Diamonds, 8u8, false), shot_card(.Spades, 12u8, false), shot_card(.Hearts, 13u8, true), shot_card(.Clubs, 12u8, true), shot_card(.Diamonds, 11u8, true), shot_card(.Spades, 10u8, true)])
+    shot_push_run(mut g.tableau[6u64], [shot_card(.Clubs, 3u8, false), shot_card(.Spades, 4u8, false), shot_card(.Hearts, 6u8, false), shot_card(.Hearts, 7u8, false), shot_card(.Clubs, 4u8, true)])
+
+    shot_push_run(mut g.waste, [shot_card(.Hearts, 9u8, true), shot_card(.Diamonds, 7u8, true), shot_card(.Clubs, 8u8, true), shot_card(.Clubs, 5u8, true), shot_card(.Spades, 6u8, true), shot_card(.Diamonds, 9u8, true)])
+    shot_push_run(mut g.stock, [shot_card(.Hearts, 4u8, false), shot_card(.Hearts, 5u8, false), shot_card(.Diamonds, 3u8, false), shot_card(.Diamonds, 13u8, false), shot_card(.Clubs, 6u8, false), shot_card(.Clubs, 10u8, false)])
+
+    State {
+        game: g,
+        theme: .Velvet,
+        now_ns: 1_000_000_000u64,
+        last_anim_ns: 1_000_000_000u64,
+        elapsed_secs: 102u64,
+        selected: .Some(CardLoc { pile: .Waste, index: 5u64 }),
+        hover_drop: .Some(.Tableau { ix: 5u8 }),
+        deal_progress: 28u64,
+    }
+}
+
+priv fn build_emerald_midgame_state() -> State {
+    let g = shot_empty_game(202u64, .DrawOne, 165i64, 22u64)
+    shot_push_run(mut g.foundations[0u64], [shot_card(.Spades, 1u8, true), shot_card(.Spades, 2u8, true)])
+    shot_push_run(mut g.foundations[1u64], [shot_card(.Hearts, 1u8, true), shot_card(.Hearts, 2u8, true), shot_card(.Hearts, 3u8, true)])
+    shot_push_run(mut g.foundations[2u64], [shot_card(.Diamonds, 1u8, true)])
+    shot_push_run(mut g.foundations[3u64], [shot_card(.Clubs, 1u8, true), shot_card(.Clubs, 2u8, true)])
+
+    shot_push_run(mut g.tableau[0u64], [shot_card(.Clubs, 9u8, true), shot_card(.Diamonds, 8u8, true)])
+    shot_push_run(mut g.tableau[1u64], [shot_card(.Spades, 4u8, false), shot_card(.Spades, 13u8, true), shot_card(.Hearts, 12u8, true), shot_card(.Spades, 11u8, true)])
+    shot_push_run(mut g.tableau[2u64], [shot_card(.Clubs, 5u8, false), shot_card(.Diamonds, 10u8, false), shot_card(.Spades, 10u8, true), shot_card(.Hearts, 9u8, true), shot_card(.Clubs, 8u8, true), shot_card(.Diamonds, 7u8, true)])
+    shot_push_run(mut g.tableau[3u64], [shot_card(.Spades, 3u8, false), shot_card(.Clubs, 12u8, true), shot_card(.Diamonds, 11u8, true), shot_card(.Clubs, 10u8, true), shot_card(.Diamonds, 9u8, true), shot_card(.Spades, 8u8, true)])
+    shot_push_run(mut g.tableau[4u64], [shot_card(.Hearts, 6u8, false), shot_card(.Diamonds, 13u8, false), shot_card(.Clubs, 7u8, false), shot_card(.Spades, 6u8, true), shot_card(.Diamonds, 5u8, true)])
+    shot_push_run(mut g.tableau[5u64], [shot_card(.Diamonds, 4u8, false), shot_card(.Hearts, 11u8, false), shot_card(.Clubs, 13u8, true), shot_card(.Diamonds, 12u8, true), shot_card(.Clubs, 11u8, true), shot_card(.Hearts, 10u8, true), shot_card(.Spades, 9u8, true), shot_card(.Hearts, 8u8, true)])
+    shot_push_run(mut g.tableau[6u64], [shot_card(.Spades, 5u8, false), shot_card(.Diamonds, 6u8, false), shot_card(.Hearts, 7u8, false), shot_card(.Hearts, 13u8, false), shot_card(.Spades, 7u8, true)])
+
+    shot_push_run(mut g.waste, [shot_card(.Hearts, 4u8, true), shot_card(.Diamonds, 2u8, true), shot_card(.Hearts, 5u8, true)])
+    shot_push_run(mut g.stock, [shot_card(.Spades, 12u8, false), shot_card(.Diamonds, 3u8, false), shot_card(.Clubs, 3u8, false), shot_card(.Clubs, 4u8, false), shot_card(.Clubs, 6u8, false)])
+
+    State {
+        game: g,
+        theme: .Emerald,
+        now_ns: 1_000_000_000u64,
+        last_anim_ns: 1_000_000_000u64,
+        elapsed_secs: 74u64,
+        deal_progress: 28u64,
+    }
+}
+
+priv fn build_midnight_hint_state() -> State {
+    let g = shot_empty_game(303u64, .DrawOne, 145i64, 19u64)
+    shot_push_run(mut g.foundations[0u64], [shot_card(.Spades, 1u8, true), shot_card(.Spades, 2u8, true)])
+    shot_push_run(mut g.foundations[1u64], [shot_card(.Hearts, 1u8, true)])
+    shot_push_run(mut g.foundations[2u64], [shot_card(.Diamonds, 1u8, true), shot_card(.Diamonds, 2u8, true)])
+    shot_push_run(mut g.foundations[3u64], [shot_card(.Clubs, 1u8, true)])
+
+    shot_push_run(mut g.tableau[0u64], [shot_card(.Clubs, 13u8, true), shot_card(.Diamonds, 12u8, true)])
+    shot_push_run(mut g.tableau[1u64], [shot_card(.Clubs, 6u8, false), shot_card(.Spades, 11u8, true), shot_card(.Hearts, 10u8, true), shot_card(.Clubs, 9u8, true)])
+    shot_push_run(mut g.tableau[2u64], [shot_card(.Diamonds, 5u8, false), shot_card(.Spades, 7u8, false), shot_card(.Clubs, 5u8, true), shot_card(.Hearts, 4u8, true), shot_card(.Spades, 3u8, true)])
+    shot_push_run(mut g.tableau[3u64], [shot_card(.Diamonds, 8u8, false), shot_card(.Hearts, 9u8, false), shot_card(.Spades, 13u8, true), shot_card(.Hearts, 12u8, true), shot_card(.Clubs, 11u8, true), shot_card(.Diamonds, 10u8, true)])
+    shot_push_run(mut g.tableau[4u64], [shot_card(.Clubs, 4u8, false), shot_card(.Hearts, 6u8, false), shot_card(.Spades, 10u8, false), shot_card(.Spades, 8u8, true), shot_card(.Diamonds, 7u8, true)])
+    shot_push_run(mut g.tableau[5u64], [shot_card(.Hearts, 3u8, false), shot_card(.Clubs, 7u8, false), shot_card(.Diamonds, 13u8, false), shot_card(.Clubs, 8u8, true), shot_card(.Hearts, 7u8, true), shot_card(.Spades, 6u8, true)])
+    shot_push_run(mut g.tableau[6u64], [shot_card(.Clubs, 3u8, false), shot_card(.Diamonds, 4u8, false), shot_card(.Spades, 5u8, false), shot_card(.Hearts, 8u8, false), shot_card(.Spades, 12u8, true)])
+
+    shot_push_run(mut g.waste, [shot_card(.Hearts, 5u8, true), shot_card(.Diamonds, 9u8, true), shot_card(.Clubs, 10u8, true)])
+    shot_push_run(mut g.stock, [shot_card(.Spades, 4u8, false), shot_card(.Spades, 9u8, false), shot_card(.Hearts, 2u8, false), shot_card(.Hearts, 11u8, false), shot_card(.Hearts, 13u8, false), shot_card(.Diamonds, 3u8, false), shot_card(.Diamonds, 6u8, false), shot_card(.Diamonds, 11u8, false), shot_card(.Clubs, 2u8, false), shot_card(.Clubs, 12u8, false)])
+
+    let hint = find_hint(g)
+    State {
+        game: g,
+        theme: .Midnight,
+        now_ns: 1_000_000_000u64,
+        last_anim_ns: 1_000_000_000u64,
+        elapsed_secs: 88u64,
+        hint,
+        deal_progress: 28u64,
+    }
+}
+
+priv fn build_victory_state() -> State {
+    let g = shot_empty_game(404u64, .DrawOne, 745i64, 114u64)
+    for f in 0u64..4u64 {
+        let suit = Suit.from_index(f)
+        for r in 1u8..=13u8 {
+            g.foundations[f].push(shot_card(suit, r, true))
+        }
+    }
+    g.won = true
+
+    let s = State {
+        game: g,
+        theme: .Velvet,
+        now_ns: 2_000_000_000u64,
+        last_anim_ns: 2_000_000_000u64,
+        elapsed_secs: 194u64,
+        deal_progress: 28u64,
+    }
+    on_game_won(mut s, 2_000_000_000u64)
+    let t: u64 = 2_000_000_000u64
+    for _ in 0u64..94u64 {
+        t += 16_000_000u64
+        s.now_ns = t
+        s.last_anim_ns = t
+        step_win_waterfall(mut s, t, 0.016)
+    }
+    s
+}
+
+priv fn render_shot(
+    move s: State,
+    path: str,
+) -> bool needs { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<WinId, Msg>(.Retina2x)
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    r.set_idle_wait_ms(0u64)
+
+    for _ in 0u64..3u64 {
+        r.invalidate(.Main)
+        let _ = r.next(mut s, shell, draw, update)
+    }
+    let h = r.window_handle(.Main)
+    if h == 0u64 {
+        return false
+    }
+    let pb = std.bytes.of_str(path)
+    ui.WindowHost.screenshot(h, pb.view_of()) == 1u64
+}
+
+priv fn capture_all_shots(dir: str) -> u8 needs { ui.WindowHost } {
+    let ok1 = render_shot(build_velvet_midgame_state(), "${dir}/shot-velvet.png")
+    let ok2 = render_shot(build_emerald_midgame_state(), "${dir}/shot-emerald.png")
+    let ok3 = render_shot(build_midnight_hint_state(), "${dir}/shot-midnight.png")
+    let ok4 = render_shot(build_victory_state(), "${dir}/shot-victory.png")
+    if ok1 && ok2 && ok3 && ok4 { 0u8 } else { 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() >= 2u64 && args[0u64] == "--capture-shots" {
+            provide { ui.WindowHost } {
+                capture_all_shots(args[1u64])
+            }
+        } else {
+            provide { AudioOut } {
+                provide { ui.WindowHost } {
+                    let wall = std.time.wall_ns().to_u64() ^ std.sys.Clock.now()
+                    let mixed = std.rand.splitmix_mix(wall)
+                    let seed = if mixed == 0u64 { 42u64 } else { mixed }
+
+                    let bank = SfxBank.build()
+                    let player = SfxPlayer.open(bank)
+                    defer SfxPlayer.close(move player)
+
+                    let r = ui.app.Runner.open<WinId, Msg>()
+                    defer r.close()
+
+                    let init_now = std.perf.now_ns()
+                    let state = make_state(seed, init_now, .DrawOne)
+                    state.use_live_clock = true
+
+                    while r.next(mut state, shell, draw, update) {
+                        state.now_ns = std.perf.now_ns()
+                        player.set_muted(state.muted)
+                        player.flush(mut state.pending_sfx)
+                    }
+                    0u8
+                }
+            }
+        }
+    }
+}
+
+test "state deal, move, undo, and format helpers" {
+    let s = make_state(42u64, 1_000_000_000u64, .DrawOne)
+    assert s.deal_progress == 0u64
+    assert format_mm_ss(0u64) == "00:00"
+    assert format_mm_ss(75u64) == "01:15"
+    assert format_mm_ss(605u64) == "10:05"
+
+    // Step deal animation to completion
+    let t = 1_000_000_000u64
+    for _ in 0u64..30u64 {
+        t += 24_000_000u64
+        let _ = step_animations(mut s, t)
+    }
+    assert s.deal_progress == 28u64
+
+    // Draw from stock and undo
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .DrawStock, mut cmds)
+    assert s.game.waste.len() == 1u64
+    assert s.game.started
+    update(mut s, .Undo, mut cmds)
+    assert s.game.waste.len() == 0u64
+}
+
+test "interactions: drag threshold click, double-click shake, hint, theme, draw mode, victory waterfall" {
+    let s = make_state(42u64, 1_000_000_000u64, .DrawOne)
+    s.deal_progress = 28u64
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Theme cycling
+    assert s.theme == .Emerald
+    update(mut s, .CycleTheme, mut cmds)
+    assert s.theme == .Midnight
+    update(mut s, .CycleTheme, mut cmds)
+    assert s.theme == .Velvet
+    update(mut s, .CycleTheme, mut cmds)
+    assert s.theme == .Emerald
+
+    // Hint sets hint; Escape clears it
+    update(mut s, .ShowHint, mut cmds)
+    assert s.hint is .Some(_)
+    update(mut s, .ClearFocus, mut cmds)
+    assert s.hint is .None
+    assert s.selected is .None
+
+    // Drag with < 5pt movement acts as click-to-select on top card of tableau 0
+    let top0 = s.game.tableau[0u64][0u64].id
+    update(mut s, .CardDrag { card_id: top0, kind: .Start, dx: 0.0, dy: 0.0 }, mut cmds)
+    update(mut s, .CardDrag { card_id: top0, kind: .Move, dx: 1.0, dy: 1.0 }, mut cmds)
+    assert !s.drag_moving
+    update(mut s, .CardDrag { card_id: top0, kind: .End, dx: 1.0, dy: 1.0 }, mut cmds)
+    assert s.selected is .Some(_)
+
+    // Clicking same card again within double-click window triggers auto-move or shake
+    s.now_ns += 100_000_000u64
+    update(mut s, .CardDrag { card_id: top0, kind: .Start, dx: 0.0, dy: 0.0 }, mut cmds)
+    update(mut s, .CardDrag { card_id: top0, kind: .End, dx: 0.0, dy: 0.0 }, mut cmds)
+    // Either moved or triggered shake
+    let moved_or_shook = find_card(s.game, top0) != .Some(CardLoc { pile: .Tableau { ix: 0u8 }, index: 0u64 }) || s.shake_t < 1.0
+    assert moved_or_shook
+
+    // Toggle Draw 3 deals a fresh game
+    update(mut s, .ToggleDrawMode, mut cmds)
+    assert s.game.draw_mode is .DrawThree
+    assert s.deal_progress == 0u64
+
+    // Victory waterfall spawns bouncers and bounded trail ghosts
+    s.game.won = true
+    on_game_won(mut s, 2_000_000_000u64)
+    let vt = 2_000_000_000u64
+    for _ in 0u64..80u64 {
+        vt += 16_000_000u64
+        let _ = step_animations(mut s, vt)
+    }
+    assert s.win_bouncers.len() > 0u64
+    assert s.win_bouncers.len() <= MAX_WIN_BOUNCERS
+    assert s.win_trails.len() <= MAX_WIN_TRAILS
+}
+
+test "headless Runner renders full board, dealing, and victory overlay cleanly" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<WinId, Msg>(.Retina2x)
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(0u64)
+
+        let st = make_state(42u64, 1_000_000_000u64, .DrawOne)
+        let turns: u64 = 0u64
+        while turns < 4u64 {
+            turns += 1u64
+            let _ = r.next(mut st, shell, draw, update)
+            let _ = step_animations(mut st, 1_000_000_000u64 + turns * 24_000_000u64)
+            r.invalidate(.Main)
+        }
+        assert r.is_open(.Main)
+
+        // Render with hint and victory overlay
+        st.deal_progress = 28u64
+        st.hint = find_hint(st.game)
+        r.invalidate(.Main)
+        let _ = r.next(mut st, shell, draw, update)
+
+        st.game.won = true
+        on_game_won(mut st, 2_000_000_000u64)
+        let _ = step_animations(mut st, 2_160_000_000u64)
+        r.invalidate(.Main)
+        let _ = r.next(mut st, shell, draw, update)
+        assert st.win_bouncers.len() > 0u64
+    }
+}
+
+test "FLIP animation starts tracks on card move and deal" {
+    let w = ui.Scene.open<Msg>(1536u64, 1140.0, 780.0)
+    let sh = ui.FakeShell {}
+    let st = make_state(42u64, 1_000_000_000u64, .DrawOne)
+    st.deal_progress = 28u64
+
+    let t: u64 = 1_000_000_000u64
+    w.input_with(mut st, .Tick { now_ns: t }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move m, move cmds =>
+        update(mut s, move m, mut cmds)
+        cmds
+    })
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    assert !w.wants_frame_now()
+
+    // Draw a card from stock -> waste: card moves from Stock position to Waste position
+    do_draw_stock(mut st)
+    w.invalidate()
+    t += 16_000_000u64
+    w.input_with(mut st, .Tick { now_ns: t }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move m, move cmds =>
+        update(mut s, move m, mut cmds)
+        cmds
+    })
+    let k_rebuild = w.step_with(st, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+
+    // Verify FLIP actually started and wants_frame_now is true
+    assert w.wants_frame_now()
+    assert !(k_rebuild is ui.engine.FrameKind.Idle)
+
+    // Step one Paint frame
+    t += 16_000_000u64
+    w.input_with(mut st, .Tick { now_ns: t }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move m, move cmds =>
+        update(mut s, move m, mut cmds)
+        cmds
+    })
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+}
+
+test "sfx cues queue cleanly and ToggleMute suppresses audio" {
+    let s = make_state(42u64, 1_000_000_000u64, .DrawOne)
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Deal cascade queues throttled Deal cues (14 out of 28 cards)
+    let t = 1_000_000_000u64
+    for _ in 0u64..30u64 {
+        t += 24_000_000u64
+        let _ = step_animations(mut s, t)
+    }
+    assert s.deal_progress == 28u64
+    assert s.pending_sfx.len() == 14u64
+    assert s.pending_sfx[0u64] == .Deal { step: 0u8 }
+    s.pending_sfx.clear()
+
+    // Draw, Undo, Hint, NewDeal emit their respective cues
+    update(mut s, .DrawStock, mut cmds)
+    assert s.pending_sfx.len() == 1u64
+    assert s.pending_sfx[0u64] is .Deal { .. }
+    update(mut s, .Undo, mut cmds)
+    assert s.pending_sfx[1u64] == .Undo
+    update(mut s, .ShowHint, mut cmds)
+    assert s.pending_sfx[2u64] == .Hint
+    update(mut s, .NewDeal, mut cmds)
+    assert s.pending_sfx[3u64] == .Shuffle
+
+    // Toggling mute clears queued cues and suppresses further cues
+    update(mut s, .ToggleMute, mut cmds)
+    assert s.muted
+    assert s.pending_sfx.is_empty()
+    update(mut s, .DrawStock, mut cmds)
+    update(mut s, .ShowHint, mut cmds)
+    assert s.pending_sfx.is_empty()
+
+    // Unmuting emits a single tactile confirm flick
+    update(mut s, .ToggleMute, mut cmds)
+    assert !s.muted
+    assert s.pending_sfx.len() == 1u64
+    assert s.pending_sfx[0u64] == .Pickup
+}
+
+priv fn count_unique_cards(g: Game) -> u64 {
+    let seen: Set<u8> = Set.new()
+    for c in g.stock {
+        let _ = seen.insert(c.id)
+    }
+    for c in g.waste {
+        let _ = seen.insert(c.id)
+    }
+    for pile in g.foundations {
+        for c in pile {
+            let _ = seen.insert(c.id)
+        }
+    }
+    for pile in g.tableau {
+        for c in pile {
+            let _ = seen.insert(c.id)
+        }
+    }
+    seen.len()
+}
+
+test "screenshot states are valid 52-card boards" {
+    let v = build_velvet_midgame_state()
+    assert v.theme == .Velvet
+    assert v.game.draw_mode is .DrawThree
+    assert v.elapsed_secs == 102u64
+    assert count_unique_cards(v.game) == 52u64
+    assert v.selected is .Some(sel) && v.hover_drop is .Some(dst) && can_move(v.game, sel.pile, sel.index, dst)
+
+    let e = build_emerald_midgame_state()
+    assert e.theme == .Emerald
+    assert e.game.draw_mode is .DrawOne
+    assert e.deal_progress == 28u64
+    assert count_unique_cards(e.game) == 52u64
+
+    let m = build_midnight_hint_state()
+    assert m.theme == .Midnight
+    assert m.hint is .Some(_)
+    assert count_unique_cards(m.game) == 52u64
+
+    let w = build_victory_state()
+    assert w.theme == .Velvet
+    assert w.game.won
+    assert foundation_count(w.game) == 52u64
+    assert count_unique_cards(w.game) == 52u64
+    assert w.win_bouncers.len() >= 8u64
+    assert w.win_trails.len() >= 20u64
+}

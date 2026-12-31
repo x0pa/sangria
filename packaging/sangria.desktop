@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sangria
+GenericName=Klondike Solitaire
+Comment=Native 145 FPS Klondike Solitaire written in Blood
+Exec=sangria
+Icon=sangria
+Terminal=false
+Categories=Game;CardGame;
+Keywords=solitaire;klondike;cards;game;sangria;
+StartupWMClass=sangria
