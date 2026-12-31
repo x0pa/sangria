@@ -23,6 +23,13 @@ mkdir -p \
 
 install -m 0755 "$BIN" "$PKG_ROOT/opt/sangria/sangria"
 install -m 0755 "$ROOT/play.sh" "$PKG_ROOT/opt/sangria/play.sh"
+if [[ -f /usr/local/lib/libwgpu_native.so ]]; then
+  mkdir -p "$PKG_ROOT/opt/sangria/lib"
+  install -m 0644 /usr/local/lib/libwgpu_native.so "$PKG_ROOT/opt/sangria/lib/libwgpu_native.so"
+elif [[ -f "$HOME/.local/wgpu-native/lib/libwgpu_native.so" ]]; then
+  mkdir -p "$PKG_ROOT/opt/sangria/lib"
+  install -m 0644 "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$PKG_ROOT/opt/sangria/lib/libwgpu_native.so"
+fi
 install -m 0644 "$ROOT/packaging/sangria.desktop" "$PKG_ROOT/usr/share/applications/sangria.desktop"
 install -m 0644 "$ROOT/packaging/sangria.svg" "$PKG_ROOT/usr/share/icons/hicolor/scalable/apps/sangria.svg"
 install -m 0644 "$ROOT/LICENSE" "$PKG_ROOT/usr/share/doc/sangria/copyright"

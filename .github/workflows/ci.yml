@@ -21,10 +21,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang lld pkg-config libwayland-dev libxkbcommon-dev \
+            clang lld pkg-config unzip libwayland-dev libxkbcommon-dev \
             libxcb1-dev libxcb-keysyms1-dev libxcb-xfixes0-dev libxcb-shape0-dev \
             libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libvulkan-dev \
-            libpulse-dev libasound2-dev
+            libpulse-dev libasound2-dev mesa-vulkan-drivers
+
+      - name: Install wgpu-native v29
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip" -o "$tmp/wgpu.zip"
+          unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
+          sudo cp -r "$tmp/wgpu/include/webgpu" /usr/local/include/
+          sudo cp -a "$tmp/wgpu/lib/libwgpu_native.so"* /usr/local/lib/
+          sudo ldconfig
+          rm -rf "$tmp"
 
       - name: Install Blood v0.0.26
         run: |

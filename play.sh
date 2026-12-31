@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
+# Prefer bundled libwgpu_native.so when present (e.g. .deb / portable archive).
+if [[ -d "$DIR/lib" ]]; then
+    export LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 # On hybrid GPU laptops (e.g. Intel iGPU + discrete NVIDIA/AMD), Mesa's Vulkan
 # device-select layer otherwise defaults to the boot/integrated GPU. Prefer the
 # discrete GPU when present and backed by an installed Vulkan ICD.
